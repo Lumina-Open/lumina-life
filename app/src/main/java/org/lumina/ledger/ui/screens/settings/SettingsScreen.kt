@@ -192,7 +192,7 @@ fun SettingsScreen(
             SettingsClickItem(
                 icon = Icons.Default.Info,
                 title = "关于 Lumina Life",
-                subtitle = "版本 1.0.1 · 开发者 eddy",
+                subtitle = "版本 1.0.2 · 开发者 eddy",
                 onClick = { showAboutDialog = true }
             )
         }
@@ -286,7 +286,7 @@ fun SettingsScreen(
             title = { Text("Lumina Life") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("版本: 1.0.1 (Build 2)")
+                    Text("版本: 1.0.2 (Build 3)")
                     Text("开发者: eddy")
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
