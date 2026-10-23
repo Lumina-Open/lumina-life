@@ -26,7 +26,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -35,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +53,7 @@ import org.lumina.ledger.model.AccountType
 import org.lumina.ledger.ui.components.AmountText
 import org.lumina.ledger.ui.components.parseAmountCents
 import org.lumina.ledger.ui.components.parseColor
+import org.lumina.ledger.ui.screens.debt.DebtScreen
 import org.lumina.ledger.ui.theme.LuminaExpense
 import org.lumina.ledger.ui.theme.LuminaIncome
 
@@ -61,9 +62,12 @@ fun AccountsScreen(
     repository: LedgerRepository,
     currencySymbol: String,
     isMasked: Boolean,
+    onOpenMortgageCalculator: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var selectedSegment by remember { mutableIntStateOf(0) } // 0: 资产账户, 1: 负债贷款
+
     val accounts by repository.accounts.collectAsState()
     val netAssetsSummary by repository.netAssetsSummary.collectAsState(initial = Triple(0L, 0L, 0L))
     val (netWorth, totalAssets, totalLiabilities) = netAssetsSummary
@@ -77,108 +81,151 @@ fun AccountsScreen(
             .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp)
     ) {
-        // Net Assets Header Card
-        Card(
+        // Top Segmented Switch: 资产 vs 负债
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-            )
+                .padding(top = 8.dp, bottom = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "净资产 (Net Assets)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                AmountText(
-                    amountCents = netWorth,
-                    currencySymbol = currencySymbol,
-                    isMasked = isMasked,
-                    style = MaterialTheme.typography.displayLarge.copy(fontSize = 28.sp),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+            val tabs = listOf("资产账户 (Assets)", "负债管理 (Liabilities)")
+            tabs.forEachIndexed { index, label ->
+                val isSel = selectedSegment == index
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .clickable { selectedSegment = index }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column {
-                        Text(
-                            text = "总资产",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        AmountText(
-                            amountCents = totalAssets,
-                            currencySymbol = currencySymbol,
-                            isMasked = isMasked,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = LuminaIncome
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = "总负债 (信用卡等)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        AmountText(
-                            amountCents = totalLiabilities,
-                            currencySymbol = currencySymbol,
-                            isMasked = isMasked,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = LuminaExpense
-                        )
-                    }
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
 
-        // Action Buttons Row: Add Account & Transfer Funds
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = { showTransferDialog = true },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("账户互转", fontSize = 14.sp)
-            }
-            OutlinedButton(
-                onClick = { showAddDialog = true },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("新建账户", fontSize = 14.sp)
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Accounts List
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(accounts, key = { it.id }) { acc ->
-                AccountRowCard(
-                    account = acc,
-                    currencySymbol = currencySymbol,
-                    isMasked = isMasked
+        if (selectedSegment == 1) {
+            // Render Debt Screen
+            DebtScreen(
+                repository = repository,
+                currencySymbol = currencySymbol,
+                isMasked = isMasked,
+                onOpenMortgageCalculator = onOpenMortgageCalculator
+            )
+        } else {
+            // Render Assets Screen
+            // Net Assets Header Card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                 )
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "净资产 (Net Worth = 资产 - 负债)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    AmountText(
+                        amountCents = netWorth,
+                        currencySymbol = currencySymbol,
+                        isMasked = isMasked,
+                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 28.sp),
+                        color = if (netWorth >= 0) MaterialTheme.colorScheme.onSurface else LuminaExpense
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = "总资产",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            AmountText(
+                                amountCents = totalAssets,
+                                currencySymbol = currencySymbol,
+                                isMasked = isMasked,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = LuminaIncome
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "总负债 (含房贷等)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            AmountText(
+                                amountCents = totalLiabilities,
+                                currencySymbol = currencySymbol,
+                                isMasked = isMasked,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = LuminaExpense
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Action Buttons: Add Account & Transfer Funds
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { showTransferDialog = true },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("账户互转", fontSize = 14.sp)
+                }
+                OutlinedButton(
+                    onClick = { showAddDialog = true },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("新建账户", fontSize = 14.sp)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Accounts List
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(accounts, key = { it.id }) { acc ->
+                    AccountRowCard(
+                        account = acc,
+                        currencySymbol = currencySymbol,
+                        isMasked = isMasked
+                    )
+                }
             }
         }
     }
@@ -202,7 +249,6 @@ fun AccountsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Type Picker
                     Text("账户类型", style = MaterialTheme.typography.labelSmall)
                     Row(
                         modifier = Modifier.fillMaxWidth(),

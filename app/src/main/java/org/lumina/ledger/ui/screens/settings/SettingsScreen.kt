@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
@@ -67,6 +68,7 @@ import java.util.Locale
 fun SettingsScreen(
     preferences: AppPreferences,
     repository: LedgerRepository,
+    onOpenMortgageCalculator: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -108,6 +110,16 @@ fun SettingsScreen(
                 title = "主货币符号",
                 subtitle = "$currencyCode (${preferences.getCurrencySymbol()})",
                 onClick = { showCurrencyDialog = true }
+            )
+        }
+
+        // Financial Tools
+        SettingsSection(title = "金融计算工具") {
+            SettingsClickItem(
+                icon = Icons.Default.Calculate,
+                title = "专业房贷与贷款计算器",
+                subtitle = "商贷/公积金/组合贷款、等额本息/本金测算及还款计划表",
+                onClick = onOpenMortgageCalculator
             )
         }
 

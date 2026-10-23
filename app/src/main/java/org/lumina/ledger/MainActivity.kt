@@ -57,6 +57,7 @@ import org.lumina.ledger.ui.screens.accounts.AccountsScreen
 import org.lumina.ledger.ui.screens.analytics.AnalyticsScreen
 import org.lumina.ledger.ui.screens.entry.QuickEntryBottomSheet
 import org.lumina.ledger.ui.screens.ledger.LedgerScreen
+import org.lumina.ledger.ui.screens.mortgage.MortgageCalculatorScreen
 import org.lumina.ledger.ui.screens.settings.SettingsScreen
 import org.lumina.ledger.ui.security.BiometricHelper
 import org.lumina.ledger.ui.theme.LuminaTheme
@@ -173,8 +174,18 @@ private fun MainLedgerScaffold(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showQuickEntry by remember { mutableStateOf(false) }
+    var showMortgageScreen by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+
+    if (showMortgageScreen) {
+        MortgageCalculatorScreen(
+            repository = repository,
+            currencySymbol = currencySymbol,
+            onBack = { showMortgageScreen = false }
+        )
+        return
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -255,11 +266,13 @@ private fun MainLedgerScaffold(
                 2 -> AccountsScreen(
                     repository = repository,
                     currencySymbol = currencySymbol,
-                    isMasked = isMasked
+                    isMasked = isMasked,
+                    onOpenMortgageCalculator = { showMortgageScreen = true }
                 )
                 3 -> SettingsScreen(
                     preferences = preferences,
-                    repository = repository
+                    repository = repository,
+                    onOpenMortgageCalculator = { showMortgageScreen = true }
                 )
             }
         }

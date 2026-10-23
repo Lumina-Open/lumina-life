@@ -18,6 +18,9 @@ import org.json.JSONObject
 import org.lumina.ledger.model.AccountItem
 import org.lumina.ledger.model.AccountType
 import org.lumina.ledger.model.CategoryItem
+import org.lumina.ledger.model.DebtItem
+import org.lumina.ledger.model.DebtRepaymentRecord
+import org.lumina.ledger.model.DebtType
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import java.io.File
@@ -25,6 +28,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * 纯原生、高性能、零第三方依赖 SQLite 数据库
+ * 支持 WAL (Write-Ahead Logging) 模式与高并发事务安全性
+ */
 class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -38,12 +45,24 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     private val _categoriesFlow = MutableStateFlow<List<CategoryItem>>(emptyList())
     val categoriesFlow: StateFlow<List<CategoryItem>> = _categoriesFlow.asStateFlow()
 
+    private val _debtsFlow = MutableStateFlow<List<DebtItem>>(emptyList())
+    val debtsFlow: StateFlow<List<DebtItem>> = _debtsFlow.asStateFlow()
+
+    private val _repaymentsFlow = MutableStateFlow<List<DebtRepaymentRecord>>(emptyList())
+    val repaymentsFlow: StateFlow<List<DebtRepaymentRecord>> = _repaymentsFlow.asStateFlow()
+
     init {
         refreshAll()
     }
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
-        // Accounts table
+        // 1. Accounts 表
         db.execSQL(
             """
             CREATE TABLE $TABLE_ACCOUNTS (
@@ -54,11 +73,11 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 $COL_ACC_COLOR TEXT NOT NULL DEFAULT '#0284C7',
                 $COL_ACC_ICON TEXT NOT NULL DEFAULT 'account_balance_wallet',
                 $COL_ACC_EXCLUDED INTEGER NOT NULL DEFAULT 0
-            )
+            );
             """.trimIndent()
         )
 
-        // Categories table
+        // 2. Categories 表
         db.execSQL(
             """
             CREATE TABLE $TABLE_CATEGORIES (
@@ -69,11 +88,11 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 $COL_CAT_COLOR TEXT NOT NULL,
                 $COL_CAT_SORT INTEGER NOT NULL DEFAULT 0,
                 $COL_CAT_DEFAULT INTEGER NOT NULL DEFAULT 1
-            )
+            );
             """.trimIndent()
         )
 
-        // Transactions table
+        // 3. Transactions 表
         db.execSQL(
             """
             CREATE TABLE $TABLE_TRANSACTIONS (
@@ -87,19 +106,66 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 $COL_TX_NOTE TEXT NOT NULL DEFAULT '',
                 $COL_TX_TAGS TEXT NOT NULL DEFAULT '',
                 $COL_TX_CREATED_AT INTEGER NOT NULL
-            )
+            );
             """.trimIndent()
         )
 
-        // Seed default accounts
-        seedDefaultAccounts(db)
+        // 4. Debts 表 (负债管理)
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_DEBTS (
+                $COL_DEBT_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_DEBT_NAME TEXT NOT NULL,
+                $COL_DEBT_TYPE TEXT NOT NULL,
+                $COL_DEBT_TOTAL_PRINCIPAL INTEGER NOT NULL,
+                $COL_DEBT_REMAINING_PRINCIPAL INTEGER NOT NULL,
+                $COL_DEBT_INTEREST_RATE REAL NOT NULL,
+                $COL_DEBT_MONTHLY_PAYMENT INTEGER NOT NULL,
+                $COL_DEBT_DUE_DAY INTEGER NOT NULL,
+                $COL_DEBT_TOTAL_PERIODS INTEGER NOT NULL,
+                $COL_DEBT_REMAINING_PERIODS INTEGER NOT NULL,
+                $COL_DEBT_LINKED_ACC_ID INTEGER,
+                $COL_DEBT_NOTE TEXT NOT NULL DEFAULT '',
+                $COL_DEBT_CREATED_AT INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
 
-        // Seed default categories
+        // 5. Debt Repayments 表 (还款记录)
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_DEBT_REPAYMENTS (
+                $COL_REPAY_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_REPAY_DEBT_ID INTEGER NOT NULL,
+                $COL_REPAY_AMOUNT INTEGER NOT NULL,
+                $COL_REPAY_PRINCIPAL INTEGER NOT NULL,
+                $COL_REPAY_INTEREST INTEGER NOT NULL,
+                $COL_REPAY_DATE INTEGER NOT NULL,
+                $COL_REPAY_SRC_ACC_ID INTEGER,
+                $COL_REPAY_NOTE TEXT NOT NULL DEFAULT '',
+                $COL_REPAY_CREATED_AT INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
+
+        // 建立关键查询索引
+        db.execSQL("CREATE INDEX idx_tx_timestamp ON $TABLE_TRANSACTIONS ($COL_TX_TIMESTAMP);")
+        db.execSQL("CREATE INDEX idx_tx_src_acc ON $TABLE_TRANSACTIONS ($COL_TX_SRC_ACC_ID);")
+        db.execSQL("CREATE INDEX idx_repay_debt_id ON $TABLE_DEBT_REPAYMENTS ($COL_REPAY_DEBT_ID);")
+
+        // 填充初始数据
+        seedDefaultAccounts(db)
         seedDefaultCategories(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Migrations when schema updates
+        // 开发阶段采用最优结构重建
+        db.execSQL("DROP TABLE IF EXISTS $TABLE_DEBT_REPAYMENTS")
+        db.execSQL("DROP TABLE IF EXISTS $TABLE_DEBTS")
+        db.execSQL("DROP TABLE IF EXISTS $TABLE_TRANSACTIONS")
+        db.execSQL("DROP TABLE IF EXISTS $TABLE_CATEGORIES")
+        db.execSQL("DROP TABLE IF EXISTS $TABLE_ACCOUNTS")
+        onCreate(db)
     }
 
     private fun seedDefaultAccounts(db: SQLiteDatabase) {
@@ -137,6 +203,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             Triple("交通出行", "directions_car", "#3B82F6"),
             Triple("休闲娱乐", "sports_esports", "#8B5CF6"),
             Triple("住房物业", "home", "#6366F1"),
+            Triple("房贷/负债还款", "account_balance", "#E11D48"),
             Triple("医疗保健", "local_hospital", "#EF4444"),
             Triple("学习进修", "school", "#14B8A6"),
             Triple("其他支出", "more_horiz", "#64748B")
@@ -178,9 +245,14 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             val accounts = queryAccounts()
             val categories = queryCategories()
             val transactions = queryTransactions()
+            val debts = queryDebts()
+            val repayments = queryRepayments()
+
             _accountsFlow.value = accounts
             _categoriesFlow.value = categories
             _transactionsFlow.value = transactions
+            _debtsFlow.value = debts
+            _repaymentsFlow.value = repayments
         }
     }
 
@@ -217,7 +289,29 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         return list
     }
 
-    // --- Atomic Transaction Operations ---
+    private fun queryDebts(): List<DebtItem> {
+        val list = mutableListOf<DebtItem>()
+        val db = readableDatabase
+        db.rawQuery("SELECT * FROM $TABLE_DEBTS ORDER BY $COL_DEBT_REMAINING_PRINCIPAL DESC, $COL_DEBT_ID ASC", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(cursorToDebt(cursor))
+            }
+        }
+        return list
+    }
+
+    private fun queryRepayments(): List<DebtRepaymentRecord> {
+        val list = mutableListOf<DebtRepaymentRecord>()
+        val db = readableDatabase
+        db.rawQuery("SELECT * FROM $TABLE_DEBT_REPAYMENTS ORDER BY $COL_REPAY_DATE DESC, $COL_REPAY_ID DESC", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(cursorToRepayment(cursor))
+            }
+        }
+        return list
+    }
+
+    // --- Atomic Transactions ---
 
     fun insertTransaction(record: TransactionRecord): Long {
         val db = writableDatabase
@@ -240,7 +334,6 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
             val id = db.insert(TABLE_TRANSACTIONS, null, cv)
 
-            // Update Account balance
             when (record.type) {
                 TransactionType.EXPENSE -> {
                     db.execSQL(
@@ -288,7 +381,6 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
 
             if (record != null) {
-                // Revert account balance effect
                 when (record!!.type) {
                     TransactionType.EXPENSE -> {
                         db.execSQL(
@@ -315,7 +407,6 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                         }
                     }
                 }
-
                 db.delete(TABLE_TRANSACTIONS, "$COL_TX_ID = ?", arrayOf(id.toString()))
             }
 
@@ -326,7 +417,126 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
-    // --- Account Operations ---
+    // --- Debt & Liability Operations ---
+
+    fun insertDebt(debt: DebtItem): Long {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put(COL_DEBT_NAME, debt.name)
+            put(COL_DEBT_TYPE, debt.type.name)
+            put(COL_DEBT_TOTAL_PRINCIPAL, debt.totalPrincipalCents)
+            put(COL_DEBT_REMAINING_PRINCIPAL, debt.remainingPrincipalCents)
+            put(COL_DEBT_INTEREST_RATE, debt.interestRatePercent)
+            put(COL_DEBT_MONTHLY_PAYMENT, debt.monthlyPaymentCents)
+            put(COL_DEBT_DUE_DAY, debt.dueDayOfMonth)
+            put(COL_DEBT_TOTAL_PERIODS, debt.totalPeriods)
+            put(COL_DEBT_REMAINING_PERIODS, debt.remainingPeriods)
+            if (debt.linkedAccountId != null) {
+                put(COL_DEBT_LINKED_ACC_ID, debt.linkedAccountId)
+            } else {
+                putNull(COL_DEBT_LINKED_ACC_ID)
+            }
+            put(COL_DEBT_NOTE, debt.note)
+            put(COL_DEBT_CREATED_AT, debt.createdAt)
+        }
+        val id = db.insert(TABLE_DEBTS, null, cv)
+        refreshAll()
+        return id
+    }
+
+    fun deleteDebt(debtId: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_DEBT_REPAYMENTS, "$COL_REPAY_DEBT_ID = ?", arrayOf(debtId.toString()))
+            db.delete(TABLE_DEBTS, "$COL_DEBT_ID = ?", arrayOf(debtId.toString()))
+            db.setTransactionSuccessful()
+            refreshAll()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * 记录负债还款
+     * @param deductFromAccount 用户可自主选择是否联动扣减资产账户资金
+     */
+    fun recordDebtRepayment(
+        debtId: Long,
+        amountCents: Long,
+        principalCents: Long,
+        interestCents: Long,
+        sourceAccountId: Long?,
+        deductFromAccount: Boolean,
+        note: String
+    ): Long {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            // 1. 扣减负债剩余本金与剩余期数
+            db.execSQL(
+                """
+                UPDATE $TABLE_DEBTS 
+                SET $COL_DEBT_REMAINING_PRINCIPAL = MAX(0, $COL_DEBT_REMAINING_PRINCIPAL - ?),
+                    $COL_DEBT_REMAINING_PERIODS = MAX(0, $COL_DEBT_REMAINING_PERIODS - 1)
+                WHERE $COL_DEBT_ID = ?
+                """.trimIndent(),
+                arrayOf(principalCents, debtId)
+            )
+
+            // 2. 如果开启联动扣款，扣减资产账户并记录支出交易
+            if (deductFromAccount && sourceAccountId != null) {
+                db.execSQL(
+                    "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE - ? WHERE $COL_ACC_ID = ?",
+                    arrayOf(amountCents, sourceAccountId)
+                )
+
+                // 查找或使用默认还款分类
+                var repaymentCatId = 7L // 默认为预置的房贷/负债还款
+                db.rawQuery("SELECT $COL_CAT_ID FROM $TABLE_CATEGORIES WHERE $COL_CAT_NAME LIKE '%还款%' LIMIT 1", null).use { c ->
+                    if (c.moveToFirst()) repaymentCatId = c.getLong(0)
+                }
+
+                val txCv = ContentValues().apply {
+                    put(COL_TX_TYPE, TransactionType.EXPENSE.name)
+                    put(COL_TX_AMOUNT, amountCents)
+                    put(COL_TX_CAT_ID, repaymentCatId)
+                    put(COL_TX_SRC_ACC_ID, sourceAccountId)
+                    putNull(COL_TX_TGT_ACC_ID)
+                    put(COL_TX_TIMESTAMP, System.currentTimeMillis())
+                    put(COL_TX_NOTE, if (note.isBlank()) "负债还款 (本金 $principalCents, 利息 $interestCents)" else note)
+                    put(COL_TX_TAGS, "还款,负债")
+                    put(COL_TX_CREATED_AT, System.currentTimeMillis())
+                }
+                db.insert(TABLE_TRANSACTIONS, null, txCv)
+            }
+
+            // 3. 记录还款流水
+            val repayCv = ContentValues().apply {
+                put(COL_REPAY_DEBT_ID, debtId)
+                put(COL_REPAY_AMOUNT, amountCents)
+                put(COL_REPAY_PRINCIPAL, principalCents)
+                put(COL_REPAY_INTEREST, interestCents)
+                put(COL_REPAY_DATE, System.currentTimeMillis())
+                if (sourceAccountId != null) {
+                    put(COL_REPAY_SRC_ACC_ID, sourceAccountId)
+                } else {
+                    putNull(COL_REPAY_SRC_ACC_ID)
+                }
+                put(COL_REPAY_NOTE, note)
+                put(COL_REPAY_CREATED_AT, System.currentTimeMillis())
+            }
+            val id = db.insert(TABLE_DEBT_REPAYMENTS, null, repayCv)
+
+            db.setTransactionSuccessful()
+            refreshAll()
+            return id
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    // --- Accounts & Categories CRUD ---
 
     fun insertAccount(name: String, type: AccountType, initialBalanceCents: Long, colorHex: String, iconName: String): Long {
         val db = writableDatabase
@@ -355,8 +565,6 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         refreshAll()
     }
 
-    // --- Category Operations ---
-
     fun insertCategory(name: String, type: TransactionType, iconName: String, colorHex: String): Long {
         val db = writableDatabase
         val cv = ContentValues().apply {
@@ -371,7 +579,89 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         return id
     }
 
-    // --- Export & Import Helpers ---
+    // --- Cursors ---
+
+    private fun cursorToAccount(cursor: Cursor): AccountItem {
+        return AccountItem(
+            id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_ACC_ID)),
+            name = cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_NAME)),
+            type = AccountType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_TYPE))),
+            balanceCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_ACC_BALANCE)),
+            colorHex = cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_COLOR)),
+            iconName = cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_ICON)),
+            isExcludedFromTotal = cursor.getInt(cursor.getColumnIndexOrThrow(COL_ACC_EXCLUDED)) == 1
+        )
+    }
+
+    private fun cursorToCategory(cursor: Cursor): CategoryItem {
+        return CategoryItem(
+            id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_CAT_ID)),
+            name = cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_NAME)),
+            type = TransactionType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_TYPE))),
+            iconName = cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_ICON)),
+            colorHex = cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_COLOR)),
+            sortOrder = cursor.getInt(cursor.getColumnIndexOrThrow(COL_CAT_SORT)),
+            isDefault = cursor.getInt(cursor.getColumnIndexOrThrow(COL_CAT_DEFAULT)) == 1
+        )
+    }
+
+    private fun cursorToTransaction(cursor: Cursor): TransactionRecord {
+        val tgtIdx = cursor.getColumnIndexOrThrow(COL_TX_TGT_ACC_ID)
+        val targetAccountId = if (cursor.isNull(tgtIdx)) null else cursor.getLong(tgtIdx)
+
+        return TransactionRecord(
+            id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_ID)),
+            type = TransactionType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow(COL_TX_TYPE))),
+            amountCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_AMOUNT)),
+            categoryId = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_CAT_ID)),
+            sourceAccountId = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_SRC_ACC_ID)),
+            targetAccountId = targetAccountId,
+            timestamp = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_TIMESTAMP)),
+            note = cursor.getString(cursor.getColumnIndexOrThrow(COL_TX_NOTE)),
+            tags = cursor.getString(cursor.getColumnIndexOrThrow(COL_TX_TAGS)),
+            createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_CREATED_AT))
+        )
+    }
+
+    private fun cursorToDebt(cursor: Cursor): DebtItem {
+        val linkedIdx = cursor.getColumnIndexOrThrow(COL_DEBT_LINKED_ACC_ID)
+        val linkedAccId = if (cursor.isNull(linkedIdx)) null else cursor.getLong(linkedIdx)
+
+        return DebtItem(
+            id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_DEBT_ID)),
+            name = cursor.getString(cursor.getColumnIndexOrThrow(COL_DEBT_NAME)),
+            type = DebtType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow(COL_DEBT_TYPE))),
+            totalPrincipalCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_DEBT_TOTAL_PRINCIPAL)),
+            remainingPrincipalCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_DEBT_REMAINING_PRINCIPAL)),
+            interestRatePercent = cursor.getDouble(cursor.getColumnIndexOrThrow(COL_DEBT_INTEREST_RATE)),
+            monthlyPaymentCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_DEBT_MONTHLY_PAYMENT)),
+            dueDayOfMonth = cursor.getInt(cursor.getColumnIndexOrThrow(COL_DEBT_DUE_DAY)),
+            totalPeriods = cursor.getInt(cursor.getColumnIndexOrThrow(COL_DEBT_TOTAL_PERIODS)),
+            remainingPeriods = cursor.getInt(cursor.getColumnIndexOrThrow(COL_DEBT_REMAINING_PERIODS)),
+            linkedAccountId = linkedAccId,
+            note = cursor.getString(cursor.getColumnIndexOrThrow(COL_DEBT_NOTE)),
+            createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(COL_DEBT_CREATED_AT))
+        )
+    }
+
+    private fun cursorToRepayment(cursor: Cursor): DebtRepaymentRecord {
+        val srcIdx = cursor.getColumnIndexOrThrow(COL_REPAY_SRC_ACC_ID)
+        val srcAccId = if (cursor.isNull(srcIdx)) null else cursor.getLong(srcIdx)
+
+        return DebtRepaymentRecord(
+            id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REPAY_ID)),
+            debtId = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REPAY_DEBT_ID)),
+            amountCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REPAY_AMOUNT)),
+            principalCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REPAY_PRINCIPAL)),
+            interestCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REPAY_INTEREST)),
+            paymentDate = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REPAY_DATE)),
+            sourceAccountId = srcAccId,
+            note = cursor.getString(cursor.getColumnIndexOrThrow(COL_REPAY_NOTE)),
+            createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REPAY_CREATED_AT))
+        )
+    }
+
+    // --- Export / Import ---
 
     suspend fun exportToCsv(destinationFile: File): Result<Int> = withContext(Dispatchers.IO) {
         try {
@@ -381,7 +671,6 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
 
             destinationFile.bufferedWriter().use { writer ->
-                // Header
                 writer.write("ID,Type,Amount(Cents),Amount(Formatted),Category,SourceAccount,TargetAccount,Timestamp,DateTime,Note,Tags\n")
                 for (tx in transactions) {
                     val catName = categoriesMap[tx.categoryId]?.name ?: "Uncategorized"
@@ -451,6 +740,28 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
             root.put("transactions", txArr)
 
+            // Export Debts
+            val debtsArr = JSONArray()
+            for (d in queryDebts()) {
+                val obj = JSONObject().apply {
+                    put("id", d.id)
+                    put("name", d.name)
+                    put("type", d.type.name)
+                    put("totalPrincipalCents", d.totalPrincipalCents)
+                    put("remainingPrincipalCents", d.remainingPrincipalCents)
+                    put("interestRatePercent", d.interestRatePercent)
+                    put("monthlyPaymentCents", d.monthlyPaymentCents)
+                    put("dueDayOfMonth", d.dueDayOfMonth)
+                    put("totalPeriods", d.totalPeriods)
+                    put("remainingPeriods", d.remainingPeriods)
+                    if (d.linkedAccountId != null) put("linkedAccountId", d.linkedAccountId)
+                    put("note", d.note)
+                    put("createdAt", d.createdAt)
+                }
+                debtsArr.put(obj)
+            }
+            root.put("debts", debtsArr)
+
             destinationFile.writeText(root.toString(2))
             Result.success(txList.size)
         } catch (e: Exception) {
@@ -503,53 +814,9 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
-    // --- Cursor Mappings ---
-
-    private fun cursorToAccount(cursor: Cursor): AccountItem {
-        return AccountItem(
-            id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_ACC_ID)),
-            name = cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_NAME)),
-            type = AccountType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_TYPE))),
-            balanceCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_ACC_BALANCE)),
-            colorHex = cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_COLOR)),
-            iconName = cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_ICON)),
-            isExcludedFromTotal = cursor.getInt(cursor.getColumnIndexOrThrow(COL_ACC_EXCLUDED)) == 1
-        )
-    }
-
-    private fun cursorToCategory(cursor: Cursor): CategoryItem {
-        return CategoryItem(
-            id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_CAT_ID)),
-            name = cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_NAME)),
-            type = TransactionType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_TYPE))),
-            iconName = cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_ICON)),
-            colorHex = cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_COLOR)),
-            sortOrder = cursor.getInt(cursor.getColumnIndexOrThrow(COL_CAT_SORT)),
-            isDefault = cursor.getInt(cursor.getColumnIndexOrThrow(COL_CAT_DEFAULT)) == 1
-        )
-    }
-
-    private fun cursorToTransaction(cursor: Cursor): TransactionRecord {
-        val tgtIdx = cursor.getColumnIndexOrThrow(COL_TX_TGT_ACC_ID)
-        val targetAccountId = if (cursor.isNull(tgtIdx)) null else cursor.getLong(tgtIdx)
-
-        return TransactionRecord(
-            id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_ID)),
-            type = TransactionType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow(COL_TX_TYPE))),
-            amountCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_AMOUNT)),
-            categoryId = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_CAT_ID)),
-            sourceAccountId = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_SRC_ACC_ID)),
-            targetAccountId = targetAccountId,
-            timestamp = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_TIMESTAMP)),
-            note = cursor.getString(cursor.getColumnIndexOrThrow(COL_TX_NOTE)),
-            tags = cursor.getString(cursor.getColumnIndexOrThrow(COL_TX_TAGS)),
-            createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(COL_TX_CREATED_AT))
-        )
-    }
-
     companion object {
         const val DB_NAME = "lumina_ledger.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
 
         // Accounts
         const val TABLE_ACCOUNTS = "accounts"
@@ -583,5 +850,33 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         const val COL_TX_NOTE = "note"
         const val COL_TX_TAGS = "tags"
         const val COL_TX_CREATED_AT = "created_at"
+
+        // Debts
+        const val TABLE_DEBTS = "debts"
+        const val COL_DEBT_ID = "id"
+        const val COL_DEBT_NAME = "name"
+        const val COL_DEBT_TYPE = "type"
+        const val COL_DEBT_TOTAL_PRINCIPAL = "total_principal_cents"
+        const val COL_DEBT_REMAINING_PRINCIPAL = "remaining_principal_cents"
+        const val COL_DEBT_INTEREST_RATE = "interest_rate_percent"
+        const val COL_DEBT_MONTHLY_PAYMENT = "monthly_payment_cents"
+        const val COL_DEBT_DUE_DAY = "due_day_of_month"
+        const val COL_DEBT_TOTAL_PERIODS = "total_periods"
+        const val COL_DEBT_REMAINING_PERIODS = "remaining_periods"
+        const val COL_DEBT_LINKED_ACC_ID = "linked_account_id"
+        const val COL_DEBT_NOTE = "note"
+        const val COL_DEBT_CREATED_AT = "created_at"
+
+        // Debt Repayments
+        const val TABLE_DEBT_REPAYMENTS = "debt_repayments"
+        const val COL_REPAY_ID = "id"
+        const val COL_REPAY_DEBT_ID = "debt_id"
+        const val COL_REPAY_AMOUNT = "amount_cents"
+        const val COL_REPAY_PRINCIPAL = "principal_cents"
+        const val COL_REPAY_INTEREST = "interest_cents"
+        const val COL_REPAY_DATE = "payment_date"
+        const val COL_REPAY_SRC_ACC_ID = "source_account_id"
+        const val COL_REPAY_NOTE = "note"
+        const val COL_REPAY_CREATED_AT = "created_at"
     }
 }

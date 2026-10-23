@@ -10,6 +10,8 @@ import org.lumina.ledger.model.AccountType
 import org.lumina.ledger.model.CategoryBreakdown
 import org.lumina.ledger.model.CategoryItem
 import org.lumina.ledger.model.DailyGroup
+import org.lumina.ledger.model.DebtItem
+import org.lumina.ledger.model.DebtRepaymentRecord
 import org.lumina.ledger.model.MonthlySummary
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
@@ -24,6 +26,8 @@ class LedgerRepository(private val database: LedgerDatabase) {
     val transactions: StateFlow<List<TransactionRecord>> = database.transactionsFlow
     val accounts: StateFlow<List<AccountItem>> = database.accountsFlow
     val categories: StateFlow<List<CategoryItem>> = database.categoriesFlow
+    val debts: StateFlow<List<DebtItem>> = database.debtsFlow
+    val repayments: StateFlow<List<DebtRepaymentRecord>> = database.repaymentsFlow
 
     // Group transactions by date
     val dailyGroups: Flow<List<DailyGroup>> = transactions.map { txList ->
@@ -56,30 +60,38 @@ class LedgerRepository(private val database: LedgerDatabase) {
         }
     }
 
-    // Net assets calculation: (Total Positive Assets, Total Liabilities)
-    val netAssetsSummary: Flow<Triple<Long, Long, Long>> = accounts.map { accList ->
+    // 综合净资产计算：总资产(正向资金) - 总负债(信用卡欠款 + 房贷等所有长期负债)
+    val netAssetsSummary: Flow<Triple<Long, Long, Long>> = combine(accounts, debts) { accList, debtList ->
         var totalAssets = 0L
-        var totalLiabilities = 0L
+        var accountLiabilities = 0L
 
         for (acc in accList) {
             if (acc.isExcludedFromTotal) continue
-            if (acc.type == AccountType.CREDIT_CARD) {
-                // If credit card balance is negative or positive
-                if (acc.balanceCents < 0) {
-                    totalLiabilities += -acc.balanceCents
-                } else {
-                    totalAssets += acc.balanceCents
-                }
+            if (acc.balanceCents >= 0) {
+                totalAssets += acc.balanceCents
             } else {
-                if (acc.balanceCents >= 0) {
-                    totalAssets += acc.balanceCents
-                } else {
-                    totalLiabilities += -acc.balanceCents
-                }
+                accountLiabilities += -acc.balanceCents
             }
         }
-        val netWorth = totalAssets - totalLiabilities
-        Triple(netWorth, totalAssets, totalLiabilities)
+
+        val totalDebtLiabilities = debtList.sumOf { it.remainingPrincipalCents }
+        val grandTotalLiabilities = accountLiabilities + totalDebtLiabilities
+        val netWorth = totalAssets - grandTotalLiabilities
+
+        Triple(netWorth, totalAssets, grandTotalLiabilities)
+    }
+
+    // 负债看板专用指标
+    val debtOverview: Flow<Triple<Long, Long, Float>> = combine(accounts, debts) { accList, debtList ->
+        val totalRemainingDebt = debtList.sumOf { it.remainingPrincipalCents }
+        val monthlyDueTotal = debtList.sumOf { it.monthlyPaymentCents }
+
+        val totalAssets = accList.filter { !it.isExcludedFromTotal && it.balanceCents > 0 }.sumOf { it.balanceCents }
+        val debtToAssetRatio = if (totalAssets > 0) {
+            (totalRemainingDebt.toFloat() / totalAssets.toFloat()) * 100f
+        } else if (totalRemainingDebt > 0) 100f else 0f
+
+        Triple(totalRemainingDebt, monthlyDueTotal, debtToAssetRatio)
     }
 
     fun getMonthlySummary(yearMonth: String): Flow<MonthlySummary> {
@@ -151,6 +163,34 @@ class LedgerRepository(private val database: LedgerDatabase) {
             note = note
         )
         return database.insertTransaction(transferRecord)
+    }
+
+    fun addDebt(debt: DebtItem): Long {
+        return database.insertDebt(debt)
+    }
+
+    fun deleteDebt(debtId: Long) {
+        database.deleteDebt(debtId)
+    }
+
+    fun recordDebtRepayment(
+        debtId: Long,
+        amountCents: Long,
+        principalCents: Long,
+        interestCents: Long,
+        sourceAccountId: Long?,
+        deductFromAccount: Boolean,
+        note: String
+    ): Long {
+        return database.recordDebtRepayment(
+            debtId = debtId,
+            amountCents = amountCents,
+            principalCents = principalCents,
+            interestCents = interestCents,
+            sourceAccountId = sourceAccountId,
+            deductFromAccount = deductFromAccount,
+            note = note
+        )
     }
 
     fun addAccount(name: String, type: AccountType, initialBalanceCents: Long, colorHex: String, iconName: String): Long {
