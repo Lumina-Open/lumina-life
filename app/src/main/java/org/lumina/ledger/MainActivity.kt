@@ -139,7 +139,7 @@ private fun BiometricLockGate(
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "Lumina 账本已加密锁定",
+                text = "Lumina Life 已加密锁定",
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface
             )

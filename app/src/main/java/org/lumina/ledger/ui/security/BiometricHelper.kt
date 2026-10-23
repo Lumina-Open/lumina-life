@@ -16,7 +16,7 @@ object BiometricHelper {
 
     fun authenticate(
         activity: FragmentActivity,
-        title: String = "解锁 Lumina 账本",
+        title: String = "解锁 Lumina Life",
         subtitle: String = "请验证指纹以访问财务数据",
         onSuccess: () -> Unit,
         onError: (String) -> Unit

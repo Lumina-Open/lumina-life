@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- App & General -->
-    <string name="app_name">Lumina Ledger</string>
-    <string name="app_description">Minimalist Offline Personal Accounting &amp; Ledger</string>
-    <string name="app_subtitle">Offline Personal Ledger</string>
-    <string name="about_app_desc">A minimalist, privacy-first personal accounting application built for zero telemetry and pure offline speed. Features instant 3-second recording, multi-account net worth tracking, pure Compose Canvas financial visualizations, and biometric protection.</string>
+    <string name="app_name">Lumina Life</string>
+    <string name="app_description">Minimalist Offline Personal Life &amp; Accounting Ledger</string>
+    <string name="app_subtitle">Offline Personal Life &amp; Ledger</string>
+    <string name="about_app_desc">A minimalist, privacy-first personal accounting and life balance application built for zero telemetry and pure offline speed. Features instant 3-second recording, multi-account net worth tracking, pure Compose Canvas financial visualizations, and biometric protection.</string>
     <string name="version_label">Version</string>
     <string name="author_label">Author</string>
     <string name="author_name">eddy</string>
@@ -95,7 +95,7 @@
     <string name="biometric_lock_desc">Require fingerprint or face authentication on launch</string>
     <string name="privacy_mask_balance">Mask Balances</string>
     <string name="privacy_mask_balance_desc">Obscure monetary amounts on screen</string>
-    <string name="biometric_prompt_title">Unlock Lumina Ledger</string>
+    <string name="biometric_prompt_title">Unlock Lumina Life</string>
     <string name="biometric_prompt_subtitle">Verify your identity to access financial records</string>
     <string name="data_management">Data Management</string>
     <string name="export_csv">Export to CSV</string>
@@ -104,7 +104,7 @@
     <string name="backup_json_desc">Save a complete encrypted/plain snapshot to local storage</string>
     <string name="restore_json">Restore Data (JSON)</string>
     <string name="restore_json_desc">Restore records and accounts from a backup file</string>
-    <string name="about_lumina">About Lumina Ledger</string>
+    <string name="about_lumina">About Lumina Life</string>
     <string name="export_success">Exported successfully to: %1$s</string>
     <string name="import_success">Restored %1$d transactions successfully</string>
     <string name="operation_failed">Operation failed: %1$s</string>

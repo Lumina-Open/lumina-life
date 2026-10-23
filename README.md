@@ -1,8 +1,8 @@
-# Lumina Ledger (Lumina 账本)
+# Lumina Life
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Android-0284C7?style=for-the-badge&logo=android&logoColor=white" alt="Android" />
-  <img src="https://img.shields.io/badge/Version-1.0.0-blueviolet?style=for-the-badge" alt="Version 1.0.0" />
+  <img src="https://img.shields.io/badge/Version-1.0.1-blueviolet?style=for-the-badge" alt="Version 1.0.1" />
   <img src="https://img.shields.io/badge/Kotlin-2.2.20-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin 2.2" />
   <img src="https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Material 3" />
   <img src="https://img.shields.io/badge/Privacy-100%25_Offline-059669?style=for-the-badge" alt="Pure Offline" />
@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>A Minimalist, Privacy-First Personal Accounting &amp; Ledger Application for Android</b><br/>
+  <b>A Minimalist, Privacy-First Personal Life Accounting &amp; Ledger Application for Android</b><br/>
   <i>100% Pure Kotlin · 3-Second Lightning Entry · Multi-Account Net Worth · Pure Canvas Visualizations · Biometric Protection · Zero Ads · Zero Telemetry</i>
 </p>
 

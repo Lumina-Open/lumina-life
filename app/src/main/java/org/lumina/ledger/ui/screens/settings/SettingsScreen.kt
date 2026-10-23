@@ -191,8 +191,8 @@ fun SettingsScreen(
         SettingsSection(title = "关于") {
             SettingsClickItem(
                 icon = Icons.Default.Info,
-                title = "关于 Lumina 账本",
-                subtitle = "版本 1.0.0 · 开发者 eddy",
+                title = "关于 Lumina Life",
+                subtitle = "版本 1.0.1 · 开发者 eddy",
                 onClick = { showAboutDialog = true }
             )
         }
@@ -283,10 +283,10 @@ fun SettingsScreen(
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("Lumina 账本 (Lumina Ledger)") },
+            title = { Text("Lumina Life") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("版本: 1.0.0 (Build 1)")
+                    Text("版本: 1.0.1 (Build 2)")
                     Text("开发者: eddy")
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
