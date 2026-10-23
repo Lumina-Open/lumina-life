@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- App & General -->
-    <string name="app_name">Lumina Life</string>
+    <string name="app_name">lumina-life</string>
     <string name="app_description">极简纯本地个人生活记账与财务管理</string>
     <string name="app_subtitle">纯本地个人生活与财务记账</string>
     <string name="about_app_desc">Lumina Life 是 Lumina 家族极简、隐私优先的纯离线个人生活记账与财务管理工具。零后台联网、零数据追踪、零广告。提供 3 秒闪电记账、多账户净资产与负债追踪、纯 Compose 硬件加速图表与生物指纹隐私锁。</string>

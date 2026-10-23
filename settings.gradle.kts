@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LuminaLife"
+rootProject.name = "lumina-life"
 include(":app")
