@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App & General -->
+    <string name="app_name">Lumina 账本</string>
+    <string name="app_description">极简纯本地个人记账与资产管理</string>
+    <string name="app_subtitle">纯本地个人账本</string>
+    <string name="about_app_desc">Lumina 家族极简、隐私优先的纯离线个人记账工具。零后台联网、零数据追踪、零广告。提供 3 秒闪电记账、多账户净资产追踪、纯 Compose 硬件加速图表与生物指纹隐私锁。</string>
+    <string name="version_label">版本号</string>
+    <string name="author_label">开发者</string>
+    <string name="author_name">eddy</string>
+
+    <!-- Navigation -->
+    <string name="nav_ledger">明细</string>
+    <string name="nav_analytics">统计</string>
+    <string name="nav_accounts">账户</string>
+    <string name="nav_settings">设置</string>
+
+    <!-- Actions -->
+    <string name="action_add">记一笔</string>
+    <string name="action_save">保存</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_delete">删除</string>
+    <string name="action_edit">编辑</string>
+    <string name="action_confirm">确定</string>
+    <string name="action_done">完成</string>
+    <string name="action_filter">筛选</string>
+    <string name="action_search">搜索</string>
+    <string name="action_export">导出</string>
+    <string name="action_import">导入</string>
+    <string name="action_transfer">转账</string>
+    <string name="action_reset">重置</string>
+
+    <!-- Ledger & Entries -->
+    <string name="type_expense">支出</string>
+    <string name="type_income">收入</string>
+    <string name="type_transfer">转账</string>
+    <string name="today">今天</string>
+    <string name="yesterday">昨天</string>
+    <string name="source_account">扣款账户</string>
+    <string name="target_account">收款账户</string>
+    <string name="amount_hint">0.00</string>
+    <string name="note_hint">添加备注说明…</string>
+    <string name="select_category">选择分类</string>
+    <string name="select_account">选择账户</string>
+    <string name="empty_ledger_title">暂无收支明细</string>
+    <string name="empty_ledger_desc">点击下方“+”按钮，记下你的第一笔账单吧。</string>
+    <string name="delete_record_confirm">删除该账单</string>
+    <string name="delete_record_message">确定要删除此笔账单吗？相应的账户余额将自动回退恢复。</string>
+
+    <!-- Overview & Cards -->
+    <string name="total_expense">支出</string>
+    <string name="total_income">收入</string>
+    <string name="net_balance">结余</string>
+    <string name="net_assets">净资产</string>
+    <string name="total_assets">总资产</string>
+    <string name="total_liabilities">总负债</string>
+
+    <!-- Analytics -->
+    <string name="analytics_expense_breakdown">支出分类占比</string>
+    <string name="analytics_income_breakdown">收入分类占比</string>
+    <string name="analytics_cash_flow_trend">收支趋势走势</string>
+    <string name="analytics_no_data">当前周期内暂无收支记录。</string>
+    <string name="month_selector">月份</string>
+    <string name="year_selector">年份</string>
+
+    <!-- Accounts -->
+    <string name="add_account">新建账户</string>
+    <string name="edit_account">编辑账户</string>
+    <string name="account_name">账户名称</string>
+    <string name="account_type">账户类型</string>
+    <string name="initial_balance">初始余额</string>
+    <string name="transfer_funds">账户转账</string>
+    <string name="transfer_success">转账记录成功</string>
+    <string name="type_cash">现金</string>
+    <string name="type_bank_card">银行储蓄卡</string>
+    <string name="type_credit_card">信用卡 / 负债</string>
+    <string name="type_e_wallet">移动钱包 (微信/支付宝)</string>
+    <string name="type_investment">投资 / 理财 / 基金</string>
+
+    <!-- Settings & Security -->
+    <string name="appearance">外观与主题</string>
+    <string name="theme_mode">主题模式</string>
+    <string name="theme_slate">Slate 石板灰 (柔和深色)</string>
+    <string name="theme_amoled">AMOLED 纯黑 (极致省电)</string>
+    <string name="theme_light">明亮浅色</string>
+    <string name="theme_system">跟随系统</string>
+    <string name="currency_settings">货币符号</string>
+    <string name="currency_cny">人民币 (¥ CNY)</string>
+    <string name="currency_usd">美元 ($ USD)</string>
+    <string name="currency_eur">欧元 (€ EUR)</string>
+    <string name="currency_gbp">英镑 (£ GBP)</string>
+    <string name="currency_jpy">日元 (¥ JPY)</string>
+    <string name="security_privacy">安全与隐私</string>
+    <string name="biometric_lock">生物识别锁</string>
+    <string name="biometric_lock_desc">启动或切回应用时要求指纹/面部验证</string>
+    <string name="privacy_mask_balance">金额打码遮蔽</string>
+    <string name="privacy_mask_balance_desc">在主界面将所有敏感金额隐藏显示为 ***</string>
+    <string name="biometric_prompt_title">解锁 Lumina 账本</string>
+    <string name="biometric_prompt_subtitle">请验证指纹或面部以查看账目与资产</string>
+    <string name="data_management">数据备份与导出</string>
+    <string name="export_csv">导出为 CSV 表格</string>
+    <string name="export_csv_desc">导出全部交易流水，可在 Excel/Numbers 中无缝打开</string>
+    <string name="backup_json">备份数据 (JSON)</string>
+    <string name="backup_json_desc">生成完整本地数据快照以供备份与设备迁移</string>
+    <string name="restore_json">恢复数据 (JSON)</string>
+    <string name="restore_json_desc">从本地备份文件中恢复所有账单与账户</string>
+    <string name="about_lumina">关于 Lumina 账本</string>
+    <string name="export_success">已成功导出至: %1$s</string>
+    <string name="import_success">已成功恢复 %1$d 笔账单记录</string>
+    <string name="operation_failed">操作失败: %1$s</string>
+</resources>

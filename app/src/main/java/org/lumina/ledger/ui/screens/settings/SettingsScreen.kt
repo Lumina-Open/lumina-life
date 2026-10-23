@@ -1,0 +1,447 @@
+package org.lumina.ledger.ui.screens.settings
+
+import android.content.Context
+import android.content.Intent
+import android.os.Environment
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.launch
+import org.lumina.ledger.data.preferences.AppPreferences
+import org.lumina.ledger.data.preferences.AppThemeMode
+import org.lumina.ledger.data.repository.LedgerRepository
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun SettingsScreen(
+    preferences: AppPreferences,
+    repository: LedgerRepository,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val currentTheme by preferences.themeModeFlow.collectAsState()
+    val currencyCode by preferences.currencyCodeFlow.collectAsState()
+    val isBiometricEnabled by preferences.biometricEnabledFlow.collectAsState()
+    val isMaskBalance by preferences.maskBalanceFlow.collectAsState()
+
+    var showThemeDialog by remember { mutableStateOf(false) }
+    var showCurrencyDialog by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var showRestoreDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Appearance
+        SettingsSection(title = "外观与个性化") {
+            SettingsClickItem(
+                icon = Icons.Default.Palette,
+                title = "主题外观",
+                subtitle = when (currentTheme) {
+                    AppThemeMode.SLATE -> "Slate 石板灰 (柔和深色)"
+                    AppThemeMode.AMOLED -> "AMOLED 纯黑 (极致省电)"
+                    AppThemeMode.LIGHT -> "明亮浅色"
+                    AppThemeMode.SYSTEM -> "跟随系统设置"
+                },
+                onClick = { showThemeDialog = true }
+            )
+            SettingsClickItem(
+                icon = Icons.Default.Payments,
+                title = "主货币符号",
+                subtitle = "$currencyCode (${preferences.getCurrencySymbol()})",
+                onClick = { showCurrencyDialog = true }
+            )
+        }
+
+        // Privacy & Security
+        SettingsSection(title = "隐私与安全") {
+            SettingsSwitchItem(
+                icon = Icons.Default.Fingerprint,
+                title = "生物识别安全锁",
+                subtitle = "启动应用时进行指纹或面部识别验证",
+                checked = isBiometricEnabled,
+                onCheckedChange = { preferences.setBiometricEnabled(it) }
+            )
+            SettingsSwitchItem(
+                icon = Icons.Default.Visibility,
+                title = "金额遮蔽打码",
+                subtitle = "隐藏主界面与统计中的敏感具体金额",
+                checked = isMaskBalance,
+                onCheckedChange = { preferences.setMaskBalanceEnabled(it) }
+            )
+        }
+
+        // Data Management
+        SettingsSection(title = "数据备份与导出 (100% 本地)") {
+            SettingsClickItem(
+                icon = Icons.Default.Storage,
+                title = "导出流水为 CSV",
+                subtitle = "导出为 Excel/Numbers 兼容表格至本地存储",
+                onClick = {
+                    scope.launch {
+                        val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                        val timeStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+                        val file = File(downloadsDir, "lumina_ledger_$timeStr.csv")
+                        val result = repository.exportToCsv(file)
+                        result.onSuccess { count ->
+                            Toast.makeText(context, "已导出 $count 笔明细至: ${file.name}", Toast.LENGTH_LONG).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, "导出失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            )
+            SettingsClickItem(
+                icon = Icons.Default.Storage,
+                title = "备份本地完整数据 (JSON)",
+                subtitle = "导出账户与账单全量数据用于迁移备份",
+                onClick = {
+                    scope.launch {
+                        val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                        val timeStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+                        val file = File(downloadsDir, "lumina_ledger_backup_$timeStr.json")
+                        val result = repository.exportToJson(file)
+                        result.onSuccess { count ->
+                            Toast.makeText(context, "已备份 $count 笔账目至: ${file.name}", Toast.LENGTH_LONG).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, "备份失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            )
+            SettingsClickItem(
+                icon = Icons.Default.Storage,
+                title = "从 JSON 恢复数据",
+                subtitle = "将外部备份数据导入恢复",
+                onClick = { showRestoreDialog = true }
+            )
+        }
+
+        // About
+        SettingsSection(title = "关于") {
+            SettingsClickItem(
+                icon = Icons.Default.Info,
+                title = "关于 Lumina 账本",
+                subtitle = "版本 1.0.0 · 开发者 eddy",
+                onClick = { showAboutDialog = true }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+
+    // Theme Dialog
+    if (showThemeDialog) {
+        AlertDialog(
+            onDismissRequest = { showThemeDialog = false },
+            title = { Text("选择主题外观") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val themes = listOf(
+                        AppThemeMode.SLATE to "Slate 石板灰 (柔和深色护眼)",
+                        AppThemeMode.AMOLED to "AMOLED 纯黑 (极致省电)",
+                        AppThemeMode.LIGHT to "明亮浅色",
+                        AppThemeMode.SYSTEM to "跟随系统设置"
+                    )
+                    themes.forEach { (mode, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    preferences.setThemeMode(mode)
+                                    showThemeDialog = false
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (currentTheme == mode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (currentTheme == mode) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    // Currency Dialog
+    if (showCurrencyDialog) {
+        AlertDialog(
+            onDismissRequest = { showCurrencyDialog = false },
+            title = { Text("选择主货币单位") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val currencies = listOf(
+                        "CNY" to "人民币 (¥ CNY)",
+                        "USD" to "美元 ($ USD)",
+                        "EUR" to "欧元 (€ EUR)",
+                        "GBP" to "英镑 (£ GBP)",
+                        "JPY" to "日元 (¥ JPY)"
+                    )
+                    currencies.forEach { (code, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    preferences.setCurrency(code)
+                                    showCurrencyDialog = false
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (currencyCode == code) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (currencyCode == code) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    // About Dialog
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = { Text("Lumina 账本 (Lumina Ledger)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("版本: 1.0.0 (Build 1)")
+                    Text("开发者: eddy")
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "Lumina 软件家族遵循纯净离线首要原则：\n" +
+                                "• 零外部网络请求（无网络权限声明）\n" +
+                                "• 零用户行为追踪与分析\n" +
+                                "• 零开屏与应用内广告\n" +
+                                "• 毫秒级闪电启动与沉浸体验",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAboutDialog = false }) {
+                    Text("确定")
+                }
+            }
+        )
+    }
+
+    // Restore Dialog
+    if (showRestoreDialog) {
+        var jsonInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showRestoreDialog = false },
+            title = { Text("粘贴备份 JSON 内容恢复") },
+            text = {
+                OutlinedTextField(
+                    value = jsonInput,
+                    onValueChange = { jsonInput = it },
+                    label = { Text("JSON 字符串") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp),
+                    maxLines = 8
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            val res = repository.importFromJson(jsonInput)
+                            res.onSuccess { count ->
+                                Toast.makeText(context, "成功恢复 $count 笔交易！", Toast.LENGTH_SHORT).show()
+                                showRestoreDialog = false
+                            }.onFailure { err ->
+                                Toast.makeText(context, "解析失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                ) {
+                    Text("开始恢复")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Column {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+        )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsClickItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Icon(
+            imageVector = Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}

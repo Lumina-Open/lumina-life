@@ -1,0 +1,284 @@
+package org.lumina.ledger
+
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.launch
+import org.lumina.ledger.ui.screens.accounts.AccountsScreen
+import org.lumina.ledger.ui.screens.analytics.AnalyticsScreen
+import org.lumina.ledger.ui.screens.entry.QuickEntryBottomSheet
+import org.lumina.ledger.ui.screens.ledger.LedgerScreen
+import org.lumina.ledger.ui.screens.settings.SettingsScreen
+import org.lumina.ledger.ui.security.BiometricHelper
+import org.lumina.ledger.ui.theme.LuminaTheme
+
+enum class LedgerNavigationTab(val title: String, val icon: ImageVector) {
+    LEDGER("明细", Icons.AutoMirrored.Filled.ReceiptLong),
+    ANALYTICS("统计", Icons.Default.BarChart),
+    ACCOUNTS("账户", Icons.Default.AccountBalanceWallet),
+    SETTINGS("设置", Icons.Default.Settings)
+}
+
+class MainActivity : FragmentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val app = application as LuminaLedgerApp
+        val preferences = app.preferences
+        val repository = app.repository
+
+        setContent {
+            val themeMode by preferences.themeModeFlow.collectAsState()
+            val currencySymbol by preferences.currencySymbolFlow.collectAsState()
+            val isMasked by preferences.maskBalanceFlow.collectAsState()
+            val isBiometricEnabled by preferences.biometricEnabledFlow.collectAsState()
+
+            var isUnlocked by remember { mutableStateOf(!isBiometricEnabled) }
+
+            LuminaTheme(themeMode = themeMode) {
+                if (!isUnlocked && isBiometricEnabled) {
+                    BiometricLockGate(
+                        onAuthenticate = {
+                            BiometricHelper.authenticate(
+                                activity = this@MainActivity,
+                                onSuccess = { isUnlocked = true },
+                                onError = { /* User can retry */ }
+                            )
+                        }
+                    )
+                } else {
+                    MainLedgerScaffold(
+                        app = app,
+                        currencySymbol = currencySymbol,
+                        isMasked = isMasked,
+                        onToggleMask = {
+                            preferences.setMaskBalanceEnabled(!isMasked)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BiometricLockGate(
+    onAuthenticate: () -> Unit
+) {
+    LaunchedEffect(Unit) {
+        onAuthenticate()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(24.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Fingerprint,
+                contentDescription = "Biometric Lock",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(72.dp)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Lumina 账本已加密锁定",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "请验证生物识别或设备密码以解锁",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+            Button(onClick = onAuthenticate) {
+                Text("点击进行指纹验证")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainLedgerScaffold(
+    app: LuminaLedgerApp,
+    currencySymbol: String,
+    isMasked: Boolean,
+    onToggleMask: () -> Unit
+) {
+    val repository = app.repository
+    val preferences = app.preferences
+
+    val dailyGroups by repository.dailyGroups.collectAsState(initial = emptyList())
+    val categories by repository.categories.collectAsState()
+    val accounts by repository.accounts.collectAsState()
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var showQuickEntry by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        bottomBar = {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp
+            ) {
+                LedgerNavigationTab.entries.forEachIndexed { index, tab ->
+                    val isSelected = selectedTab == index
+                    NavigationBarItem(
+                        selected = isSelected,
+                        onClick = { selectedTab = index },
+                        icon = {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.title
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = tab.title,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+                }
+            }
+        },
+        floatingActionButton = {
+            if (selectedTab == 0) {
+                FloatingActionButton(
+                    onClick = { showQuickEntry = true },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = CircleShape,
+                    elevation = FloatingActionButtonDefaults.elevation(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Quick Record",
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            when (selectedTab) {
+                0 -> LedgerScreen(
+                    dailyGroups = dailyGroups,
+                    categories = categories,
+                    accounts = accounts,
+                    currencySymbol = currencySymbol,
+                    isMasked = isMasked,
+                    onToggleMask = onToggleMask,
+                    onDeleteTransaction = { id ->
+                        repository.deleteTransaction(id)
+                    }
+                )
+                1 -> AnalyticsScreen(
+                    repository = repository,
+                    currencySymbol = currencySymbol,
+                    isMasked = isMasked
+                )
+                2 -> AccountsScreen(
+                    repository = repository,
+                    currencySymbol = currencySymbol,
+                    isMasked = isMasked
+                )
+                3 -> SettingsScreen(
+                    preferences = preferences,
+                    repository = repository
+                )
+            }
+        }
+    }
+
+    if (showQuickEntry) {
+        QuickEntryBottomSheet(
+            sheetState = sheetState,
+            categories = categories,
+            accounts = accounts,
+            currencySymbol = currencySymbol,
+            onDismiss = {
+                scope.launch { sheetState.hide() }.invokeOnCompletion {
+                    showQuickEntry = false
+                }
+            },
+            onSaveTransaction = { record ->
+                repository.addTransaction(record)
+            }
+        )
+    }
+}

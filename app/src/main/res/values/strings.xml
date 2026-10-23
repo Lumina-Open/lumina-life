@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App & General -->
+    <string name="app_name">Lumina Ledger</string>
+    <string name="app_description">Minimalist Offline Personal Accounting &amp; Ledger</string>
+    <string name="app_subtitle">Offline Personal Ledger</string>
+    <string name="about_app_desc">A minimalist, privacy-first personal accounting application built for zero telemetry and pure offline speed. Features instant 3-second recording, multi-account net worth tracking, pure Compose Canvas financial visualizations, and biometric protection.</string>
+    <string name="version_label">Version</string>
+    <string name="author_label">Author</string>
+    <string name="author_name">eddy</string>
+
+    <!-- Navigation -->
+    <string name="nav_ledger">Ledger</string>
+    <string name="nav_analytics">Analytics</string>
+    <string name="nav_accounts">Accounts</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Actions -->
+    <string name="action_add">Add</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_done">Done</string>
+    <string name="action_filter">Filter</string>
+    <string name="action_search">Search</string>
+    <string name="action_export">Export</string>
+    <string name="action_import">Import</string>
+    <string name="action_transfer">Transfer</string>
+    <string name="action_reset">Reset</string>
+
+    <!-- Ledger & Entries -->
+    <string name="type_expense">Expense</string>
+    <string name="type_income">Income</string>
+    <string name="type_transfer">Transfer</string>
+    <string name="today">Today</string>
+    <string name="yesterday">Yesterday</string>
+    <string name="source_account">From Account</string>
+    <string name="target_account">To Account</string>
+    <string name="amount_hint">0.00</string>
+    <string name="note_hint">Add a note or remark…</string>
+    <string name="select_category">Select Category</string>
+    <string name="select_account">Select Account</string>
+    <string name="empty_ledger_title">No records yet</string>
+    <string name="empty_ledger_desc">Tap the + button to record your first income or expense.</string>
+    <string name="delete_record_confirm">Delete Record</string>
+    <string name="delete_record_message">Are you sure you want to delete this transaction record? The corresponding account balance will be automatically adjusted.</string>
+
+    <!-- Overview & Cards -->
+    <string name="total_expense">Expense</string>
+    <string name="total_income">Income</string>
+    <string name="net_balance">Net Balance</string>
+    <string name="net_assets">Net Assets</string>
+    <string name="total_assets">Total Assets</string>
+    <string name="total_liabilities">Total Liabilities</string>
+
+    <!-- Analytics -->
+    <string name="analytics_expense_breakdown">Expense Breakdown</string>
+    <string name="analytics_income_breakdown">Income Breakdown</string>
+    <string name="analytics_cash_flow_trend">Cash Flow Trend</string>
+    <string name="analytics_no_data">No transactions recorded for this period.</string>
+    <string name="month_selector">Month</string>
+    <string name="year_selector">Year</string>
+
+    <!-- Accounts -->
+    <string name="add_account">Add Account</string>
+    <string name="edit_account">Edit Account</string>
+    <string name="account_name">Account Name</string>
+    <string name="account_type">Account Type</string>
+    <string name="initial_balance">Initial Balance</string>
+    <string name="transfer_funds">Transfer Funds</string>
+    <string name="transfer_success">Transfer completed successfully</string>
+    <string name="type_cash">Cash</string>
+    <string name="type_bank_card">Bank Card</string>
+    <string name="type_credit_card">Credit Card</string>
+    <string name="type_e_wallet">Digital Wallet</string>
+    <string name="type_investment">Investment / Savings</string>
+
+    <!-- Settings & Security -->
+    <string name="appearance">Appearance</string>
+    <string name="theme_mode">Theme</string>
+    <string name="theme_slate">Slate Charcoal (Soft Dark)</string>
+    <string name="theme_amoled">AMOLED Pure Black</string>
+    <string name="theme_light">Pure Light</string>
+    <string name="theme_system">Follow System</string>
+    <string name="currency_settings">Currency</string>
+    <string name="currency_cny">Chinese Yuan (¥)</string>
+    <string name="currency_usd">US Dollar ($)</string>
+    <string name="currency_eur">Euro (€)</string>
+    <string name="currency_gbp">British Pound (£)</string>
+    <string name="currency_jpy">Japanese Yen (¥)</string>
+    <string name="security_privacy">Security &amp; Privacy</string>
+    <string name="biometric_lock">Biometric Lock</string>
+    <string name="biometric_lock_desc">Require fingerprint or face authentication on launch</string>
+    <string name="privacy_mask_balance">Mask Balances</string>
+    <string name="privacy_mask_balance_desc">Obscure monetary amounts on screen</string>
+    <string name="biometric_prompt_title">Unlock Lumina Ledger</string>
+    <string name="biometric_prompt_subtitle">Verify your identity to access financial records</string>
+    <string name="data_management">Data Management</string>
+    <string name="export_csv">Export to CSV</string>
+    <string name="export_csv_desc">Export all transactions to Excel/Numbers readable CSV</string>
+    <string name="backup_json">Backup Data (JSON)</string>
+    <string name="backup_json_desc">Save a complete encrypted/plain snapshot to local storage</string>
+    <string name="restore_json">Restore Data (JSON)</string>
+    <string name="restore_json_desc">Restore records and accounts from a backup file</string>
+    <string name="about_lumina">About Lumina Ledger</string>
+    <string name="export_success">Exported successfully to: %1$s</string>
+    <string name="import_success">Restored %1$d transactions successfully</string>
+    <string name="operation_failed">Operation failed: %1$s</string>
+</resources>
