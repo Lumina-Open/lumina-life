@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- App & General -->
-    <string name="app_name">lumina-life</string>
+    <string name="app_name">Lumina Life</string>
     <string name="app_description">Minimalist Offline Personal Life &amp; Accounting Ledger</string>
     <string name="app_subtitle">Offline Personal Life &amp; Ledger</string>
     <string name="about_app_desc">A minimalist, privacy-first personal accounting and life balance application built for zero telemetry and pure offline speed. Features instant 3-second recording, multi-account net worth tracking, pure Compose Canvas financial visualizations, and biometric protection.</string>
