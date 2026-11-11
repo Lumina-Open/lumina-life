@@ -2,19 +2,26 @@ package org.lumina.ledger.ui.components
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PostAdd
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,22 +34,30 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.lumina.ledger.ui.theme.LuminaExpense
 
 @Composable
 fun NumericKeypad(
     inputExpression: String,
     onExpressionChanged: (String) -> Unit,
     onSaveClicked: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSaveAnotherClicked: (() -> Unit)? = null,
+    isEditing: Boolean = false,
+    onDeleteClicked: (() -> Unit)? = null
 ) {
     val view = LocalView.current
 
-    fun performHaptic() {
+    fun performTapHaptic() {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
 
+    fun performConfirmHaptic() {
+        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+    }
+
     fun onDigit(char: Char) {
-        performHaptic()
+        performTapHaptic()
         if (inputExpression == "0" && char != '.') {
             onExpressionChanged(char.toString())
         } else {
@@ -68,7 +83,7 @@ fun NumericKeypad(
     }
 
     fun onOperator(op: Char) {
-        performHaptic()
+        performTapHaptic()
         if (inputExpression.isEmpty()) return
         val last = inputExpression.last()
         if (last == '+' || last == '-') {
@@ -80,8 +95,14 @@ fun NumericKeypad(
         }
     }
 
+    fun onEquals() {
+        performTapHaptic()
+        val evaluated = evaluateExpression(inputExpression)
+        onExpressionChanged(evaluated)
+    }
+
     fun onBackspace() {
-        performHaptic()
+        performTapHaptic()
         if (inputExpression.isNotEmpty()) {
             val updated = inputExpression.dropLast(1)
             onExpressionChanged(if (updated.isEmpty()) "0" else updated)
@@ -89,17 +110,17 @@ fun NumericKeypad(
     }
 
     fun onClear() {
-        performHaptic()
+        performTapHaptic()
         onExpressionChanged("0")
     }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Row 1: 7, 8, 9, Clear
+        // Row 1: 7, 8, 9, Backspace
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -107,7 +128,17 @@ fun NumericKeypad(
             KeypadButton("7", Modifier.weight(1f)) { onDigit('7') }
             KeypadButton("8", Modifier.weight(1f)) { onDigit('8') }
             KeypadButton("9", Modifier.weight(1f)) { onDigit('9') }
-            KeypadActionButton("C", contentColor = Color(0xFFEF4444), modifier = Modifier.weight(1f)) { onClear() }
+            KeypadIconButton(
+                icon = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Backspace,
+                        contentDescription = "Backspace",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            ) { onBackspace() }
         }
 
         // Row 2: 4, 5, 6, +
@@ -118,7 +149,12 @@ fun NumericKeypad(
             KeypadButton("4", Modifier.weight(1f)) { onDigit('4') }
             KeypadButton("5", Modifier.weight(1f)) { onDigit('5') }
             KeypadButton("6", Modifier.weight(1f)) { onDigit('6') }
-            KeypadActionButton("+", contentColor = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f)) { onOperator('+') }
+            KeypadActionButton(
+                label = "+",
+                contentColor = MaterialTheme.colorScheme.primary,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.weight(1f)
+            ) { onOperator('+') }
         }
 
         // Row 3: 1, 2, 3, -
@@ -129,34 +165,128 @@ fun NumericKeypad(
             KeypadButton("1", Modifier.weight(1f)) { onDigit('1') }
             KeypadButton("2", Modifier.weight(1f)) { onDigit('2') }
             KeypadButton("3", Modifier.weight(1f)) { onDigit('3') }
-            KeypadActionButton("-", contentColor = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f)) { onOperator('-') }
+            KeypadActionButton(
+                label = "−",
+                contentColor = MaterialTheme.colorScheme.primary,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.weight(1f)
+            ) { onOperator('-') }
         }
 
-        // Row 4: ., 0, Backspace, Done / Save
+        // Row 4: C, 0, ., =
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            KeypadButton(".", Modifier.weight(1f)) { onDigit('.') }
-            KeypadButton("0", Modifier.weight(1f)) { onDigit('0') }
-            KeypadIconButton(
-                icon = {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Backspace,
-                        contentDescription = "Backspace",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                },
-                modifier = Modifier.weight(1f)
-            ) { onBackspace() }
             KeypadActionButton(
-                label = "✓",
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                containerColor = MaterialTheme.colorScheme.primary,
+                label = "C",
+                contentColor = LuminaExpense,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier.weight(1f)
-            ) {
-                performHaptic()
-                onSaveClicked()
+            ) { onClear() }
+            KeypadButton("0", Modifier.weight(1f)) { onDigit('0') }
+            KeypadButton(".", Modifier.weight(1f)) { onDigit('.') }
+            KeypadActionButton(
+                label = "=",
+                contentColor = MaterialTheme.colorScheme.primary,
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                modifier = Modifier.weight(1f)
+            ) { onEquals() }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // Row 5: Action Row (Android M3 Expressive Buttons)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (isEditing) {
+                // Edit Mode: Delete on Left, Save on Right
+                if (onDeleteClicked != null) {
+                    FilledTonalButton(
+                        onClick = {
+                            performTapHaptic()
+                            onDeleteClicked()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("删除账单", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        performConfirmHaptic()
+                        onSaveClicked()
+                    },
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("保存修改", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                // New Transaction Mode
+                if (onSaveAnotherClicked != null) {
+                    FilledTonalButton(
+                        onClick = {
+                            performTapHaptic()
+                            onSaveAnotherClicked()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PostAdd,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("再记一笔", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        performConfirmHaptic()
+                        onSaveClicked()
+                    },
+                    modifier = Modifier
+                        .weight(if (onSaveAnotherClicked != null) 1.2f else 1f)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("完成", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
@@ -170,9 +300,9 @@ private fun KeypadButton(
 ) {
     Box(
         modifier = modifier
-            .height(52.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -195,8 +325,8 @@ private fun KeypadActionButton(
 ) {
     Box(
         modifier = modifier
-            .height(52.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(containerColor)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -218,9 +348,9 @@ private fun KeypadIconButton(
 ) {
     Box(
         modifier = modifier
-            .height(52.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

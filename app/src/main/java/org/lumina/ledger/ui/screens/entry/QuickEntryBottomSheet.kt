@@ -1,6 +1,7 @@
 package org.lumina.ledger.ui.screens.entry
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,11 +19,22 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -32,15 +44,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SheetState
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
-import androidx.compose.material3.TabRowDefaults
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,12 +71,17 @@ import org.lumina.ledger.model.CategoryItem
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import org.lumina.ledger.ui.components.NumericKeypad
+import org.lumina.ledger.ui.components.evaluateExpression
+import org.lumina.ledger.ui.components.getCategoryIcon
 import org.lumina.ledger.ui.components.parseAmountCents
 import org.lumina.ledger.ui.components.parseColor
 import org.lumina.ledger.ui.theme.LuminaExpense
 import org.lumina.ledger.ui.theme.LuminaIncome
 import org.lumina.ledger.ui.theme.LuminaTransfer
-import org.lumina.ledger.ui.theme.LuminaTransferLight
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -72,85 +90,121 @@ fun QuickEntryBottomSheet(
     categories: List<CategoryItem>,
     accounts: List<AccountItem>,
     currencySymbol: String,
+    editingTransaction: TransactionRecord? = null,
     onDismiss: () -> Unit,
-    onSaveTransaction: (TransactionRecord) -> Unit
+    onSaveTransaction: (TransactionRecord) -> Unit,
+    onUpdateTransaction: ((TransactionRecord) -> Unit)? = null,
+    onDeleteTransaction: ((Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    var currentType by remember { mutableStateOf(TransactionType.EXPENSE) }
-    var inputExpression by remember { mutableStateOf("0") }
-    var note by remember { mutableStateOf("") }
+    val isEditing = editingTransaction != null
+
+    var currentType by remember {
+        mutableStateOf(editingTransaction?.type ?: TransactionType.EXPENSE)
+    }
+
+    var inputExpression by remember {
+        mutableStateOf(
+            if (editingTransaction != null) {
+                val amt = editingTransaction.amountCents / 100.0
+                if (amt == amt.toLong().toDouble()) amt.toLong().toString() else String.format(Locale.US, "%.2f", amt)
+            } else "0"
+        )
+    }
+
+    var note by remember { mutableStateOf(editingTransaction?.note ?: "") }
+    var tags by remember { mutableStateOf(editingTransaction?.tags ?: "") }
+    var selectedTimestamp by remember { mutableLongStateOf(editingTransaction?.timestamp ?: System.currentTimeMillis()) }
 
     val filteredCategories = categories.filter { it.type == currentType }
     var selectedCategoryId by remember(currentType, filteredCategories) {
-        mutableLongStateOf(filteredCategories.firstOrNull()?.id ?: 0L)
+        val initialId = if (editingTransaction != null && editingTransaction.type == currentType) {
+            editingTransaction.categoryId
+        } else {
+            filteredCategories.firstOrNull()?.id ?: 0L
+        }
+        mutableLongStateOf(initialId)
     }
+
     var selectedSourceAccountId by remember(accounts) {
-        mutableLongStateOf(accounts.firstOrNull()?.id ?: 0L)
+        val initialId = editingTransaction?.sourceAccountId ?: accounts.firstOrNull()?.id ?: 0L
+        mutableLongStateOf(initialId)
     }
+
     var selectedTargetAccountId by remember(accounts) {
-        mutableLongStateOf(accounts.getOrNull(1)?.id ?: accounts.firstOrNull()?.id ?: 0L)
+        val initialId = editingTransaction?.targetAccountId
+            ?: accounts.getOrNull(1)?.id
+            ?: accounts.firstOrNull()?.id
+            ?: 0L
+        mutableLongStateOf(initialId)
+    }
+
+    var showDatePickerDialog by remember { mutableStateOf(false) }
+    var showAccountPickerDialog by remember { mutableStateOf(false) }
+
+    // Live arithmetic preview
+    val hasOperator = inputExpression.contains('+') || (inputExpression.indexOf('-') > 0)
+    val liveCalculated = remember(inputExpression) {
+        if (hasOperator) evaluateExpression(inputExpression) else ""
     }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = null
+        dragHandle = { BottomSheetDefaults.DragHandle() }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 12.dp)
+                .padding(bottom = 8.dp)
         ) {
-            // Header with Type Switcher & Close
+            // Header: Type Switcher (Native Android M3 SegmentedButtonRow) & Close
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Type selector tabs
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                val types = listOf(
+                    TransactionType.EXPENSE to "支出",
+                    TransactionType.INCOME to "收入",
+                    TransactionType.TRANSFER to "转账"
+                )
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.weight(1f)
                 ) {
-                    val tabs = listOf(
-                        TransactionType.EXPENSE to "支出",
-                        TransactionType.INCOME to "收入",
-                        TransactionType.TRANSFER to "转账"
-                    )
-                    tabs.forEach { (type, label) ->
+                    types.forEachIndexed { index, (type, label) ->
                         val isSelected = currentType == type
-                        val activeColor = when (type) {
-                            TransactionType.EXPENSE -> LuminaExpense
-                            TransactionType.INCOME -> LuminaIncome
-                            TransactionType.TRANSFER -> LuminaTransfer
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSelected) activeColor else Color.Transparent)
-                                .clickable {
-                                    currentType = type
+                        SegmentedButton(
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = types.size),
+                            onClick = { currentType = type },
+                            selected = isSelected,
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = when (type) {
+                                    TransactionType.EXPENSE -> MaterialTheme.colorScheme.errorContainer
+                                    TransactionType.INCOME -> MaterialTheme.colorScheme.primaryContainer
+                                    TransactionType.TRANSFER -> MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                activeContentColor = when (type) {
+                                    TransactionType.EXPENSE -> MaterialTheme.colorScheme.onErrorContainer
+                                    TransactionType.INCOME -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    TransactionType.TRANSFER -> MaterialTheme.colorScheme.onSecondaryContainer
                                 }
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 14.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                            ),
+                            label = {
+                                Text(
+                                    text = label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.width(8.dp))
 
                 IconButton(onClick = onDismiss) {
                     Icon(
@@ -161,201 +215,382 @@ fun QuickEntryBottomSheet(
                 }
             }
 
-            // Amount Display & Note
-            Column(
+            // Amount Display & Live Arithmetic Result
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         text = currencySymbol,
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = when (currentType) {
+                            TransactionType.EXPENSE -> LuminaExpense
+                            TransactionType.INCOME -> LuminaIncome
+                            TransactionType.TRANSFER -> LuminaTransfer
+                        },
                         modifier = Modifier.padding(bottom = 6.dp, end = 4.dp)
                     )
                     Text(
                         text = inputExpression,
-                        fontSize = 36.sp,
+                        fontSize = 38.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1
                     )
                 }
 
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    placeholder = { Text("添加备注说明…", fontSize = 14.sp) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary
-                    ),
-                    shape = RoundedCornerShape(10.dp)
-                )
+                if (hasOperator && liveCalculated.isNotBlank()) {
+                    Text(
+                        text = "= $currencySymbol$liveCalculated",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
             }
 
-            // Category Selector (for Expense and Income)
+            // Category Grid (for Expense and Income)
             if (currentType != TransactionType.TRANSFER) {
-                Text(
-                    text = "分类",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp)
-                )
-                Row(
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(5),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .height(140.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    for (cat in filteredCategories) {
+                    items(filteredCategories, key = { it.id }) { cat ->
                         val isSelected = cat.id == selectedCategoryId
                         val catColor = parseColor(cat.colorHex)
-                        Box(
+
+                        Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    if (isSelected) catColor.copy(alpha = 0.2f)
-                                    else MaterialTheme.colorScheme.surfaceVariant
-                                )
-                                .border(
-                                    width = if (isSelected) 1.5.dp else 0.dp,
-                                    color = if (isSelected) catColor else Color.Transparent,
-                                    shape = RoundedCornerShape(16.dp)
-                                )
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable { selectedCategoryId = cat.id }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(catColor)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = cat.name,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) catColor else MaterialTheme.colorScheme.onSurface
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isSelected) catColor.copy(alpha = 0.22f)
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    )
+                                    .border(
+                                        width = if (isSelected) 2.dp else 0.dp,
+                                        color = if (isSelected) catColor else Color.Transparent,
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = getCategoryIcon(cat.iconName),
+                                    contentDescription = cat.name,
+                                    tint = if (isSelected) catColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = cat.name,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) catColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Transfer Account Selectors (From -> To)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("转出账户 (From)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        accounts.forEach { acc ->
+                            val isSel = acc.id == selectedSourceAccountId
+                            FilterChip(
+                                selected = isSel,
+                                onClick = { selectedSourceAccountId = acc.id },
+                                label = { Text(acc.name, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    Text("转入账户 (To)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        accounts.forEach { acc ->
+                            val isSel = acc.id == selectedTargetAccountId
+                            FilterChip(
+                                selected = isSel,
+                                onClick = { selectedTargetAccountId = acc.id },
+                                label = { Text(acc.name, fontSize = 12.sp) }
+                            )
                         }
                     }
                 }
             }
 
-            // Account Selector
-            Text(
-                text = if (currentType == TransactionType.TRANSFER) "转出账户 / 转入账户" else "账户",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp)
-            )
-
+            // Auxiliary Action Strip: Date AssistChip, Account AssistChip, Quick Tags & Note
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                for (acc in accounts) {
-                    val isSelected = acc.id == selectedSourceAccountId
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            )
-                            .clickable { selectedSourceAccountId = acc.id }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                // Date Chip
+                val dateLabel = remember(selectedTimestamp) {
+                    val calNow = Calendar.getInstance()
+                    val calRecord = Calendar.getInstance().apply { timeInMillis = selectedTimestamp }
+                    if (calNow.get(Calendar.YEAR) == calRecord.get(Calendar.YEAR) &&
+                        calNow.get(Calendar.DAY_OF_YEAR) == calRecord.get(Calendar.DAY_OF_YEAR)
                     ) {
-                        Text(
-                            text = if (currentType == TransactionType.TRANSFER && isSelected) "从: ${acc.name}" else acc.name,
-                            fontSize = 12.sp,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onSurface
-                        )
+                        "今天"
+                    } else {
+                        calNow.add(Calendar.DAY_OF_YEAR, -1)
+                        if (calNow.get(Calendar.YEAR) == calRecord.get(Calendar.YEAR) &&
+                            calNow.get(Calendar.DAY_OF_YEAR) == calRecord.get(Calendar.DAY_OF_YEAR)
+                        ) {
+                            "昨天"
+                        } else {
+                            SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(selectedTimestamp))
+                        }
                     }
+                }
+                AssistChip(
+                    onClick = { showDatePickerDialog = true },
+                    label = { Text(dateLabel, fontSize = 12.sp) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.CalendarToday,
+                            contentDescription = "Date",
+                            modifier = Modifier.size(14.dp)
+                        )
+                    },
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    ),
+                    shape = RoundedCornerShape(10.dp)
+                )
+
+                // Account Chip (in EXPENSE and INCOME)
+                if (currentType != TransactionType.TRANSFER) {
+                    val srcAcc = accounts.find { it.id == selectedSourceAccountId }
+                    AssistChip(
+                        onClick = { showAccountPickerDialog = true },
+                        label = { Text(srcAcc?.name ?: "选择账户", fontSize = 12.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.AccountBalanceWallet,
+                                contentDescription = "Account",
+                                modifier = Modifier.size(14.dp)
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+
+                // Quick Tag Chips
+                val quickTags = listOf("餐饮", "日常", "聚会", "交通", "购物", "人情")
+                quickTags.forEach { tagItem ->
+                    val isTagActive = tags.contains(tagItem) || note.contains(tagItem)
+                    FilterChip(
+                        selected = isTagActive,
+                        onClick = {
+                            if (isTagActive) {
+                                tags = tags.replace(tagItem, "").replace(",,", ",").trim(',')
+                            } else {
+                                tags = if (tags.isBlank()) tagItem else "$tags,$tagItem"
+                            }
+                        },
+                        label = { Text("#$tagItem", fontSize = 11.sp) },
+                        shape = RoundedCornerShape(8.dp)
+                    )
                 }
             }
 
-            if (currentType == TransactionType.TRANSFER) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    for (acc in accounts) {
-                        val isSelected = acc.id == selectedTargetAccountId
-                        Box(
+            // Note Text Field
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                placeholder = { Text("添加备注说明…", fontSize = 13.sp) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .height(48.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary
+                ),
+                shape = RoundedCornerShape(10.dp)
+            )
+
+            // Numeric Keypad with Save & Continue
+            fun buildRecord(): TransactionRecord? {
+                val cents = parseAmountCents(inputExpression)
+                if (cents <= 0) {
+                    Toast.makeText(context, "请输入有效金额", Toast.LENGTH_SHORT).show()
+                    return null
+                }
+                if (currentType == TransactionType.TRANSFER && selectedSourceAccountId == selectedTargetAccountId) {
+                    Toast.makeText(context, "转出与转入账户不能相同", Toast.LENGTH_SHORT).show()
+                    return null
+                }
+                return TransactionRecord(
+                    id = editingTransaction?.id ?: 0L,
+                    type = currentType,
+                    amountCents = cents,
+                    categoryId = if (currentType == TransactionType.TRANSFER) 0L else selectedCategoryId,
+                    sourceAccountId = selectedSourceAccountId,
+                    targetAccountId = if (currentType == TransactionType.TRANSFER) selectedTargetAccountId else null,
+                    timestamp = selectedTimestamp,
+                    note = note.trim(),
+                    tags = tags.trim()
+                )
+            }
+
+            NumericKeypad(
+                inputExpression = inputExpression,
+                onExpressionChanged = { inputExpression = it },
+                isEditing = isEditing,
+                onSaveClicked = {
+                    val record = buildRecord() ?: return@NumericKeypad
+                    if (isEditing && onUpdateTransaction != null) {
+                        onUpdateTransaction(record)
+                    } else {
+                        onSaveTransaction(record)
+                    }
+                    onDismiss()
+                },
+                onSaveAnotherClicked = if (!isEditing) {
+                    {
+                        val record = buildRecord()
+                        if (record != null) {
+                            onSaveTransaction(record)
+                            Toast.makeText(context, "已记一笔", Toast.LENGTH_SHORT).show()
+                            inputExpression = "0"
+                            note = ""
+                        }
+                    }
+                } else null,
+                onDeleteClicked = if (editingTransaction != null && onDeleteTransaction != null) {
+                    {
+                        onDeleteTransaction(editingTransaction.id)
+                        onDismiss()
+                    }
+                } else null
+            )
+        }
+    }
+
+    // Material 3 Date Picker Dialog
+    if (showDatePickerDialog) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = selectedTimestamp
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePickerDialog = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    datePickerState.selectedDateMillis?.let {
+                        // Preserve the hour/minute of current time
+                        val calOrig = Calendar.getInstance().apply { timeInMillis = System.currentTimeMillis() }
+                        val calNew = Calendar.getInstance().apply {
+                            timeInMillis = it
+                            set(Calendar.HOUR_OF_DAY, calOrig.get(Calendar.HOUR_OF_DAY))
+                            set(Calendar.MINUTE, calOrig.get(Calendar.MINUTE))
+                        }
+                        selectedTimestamp = calNew.timeInMillis
+                    }
+                    showDatePickerDialog = false
+                }) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePickerDialog = false }) {
+                    Text("取消")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    // Account Picker Dialog
+    if (showAccountPickerDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showAccountPickerDialog = false },
+            title = { Text("选择支付账户") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    accounts.forEach { acc ->
+                        val isSel = acc.id == selectedSourceAccountId
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (isSelected) LuminaTransferLight
+                                    if (isSel) MaterialTheme.colorScheme.primaryContainer
                                     else MaterialTheme.colorScheme.surfaceVariant
                                 )
-                                .clickable { selectedTargetAccountId = acc.id }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .clickable {
+                                    selectedSourceAccountId = acc.id
+                                    showAccountPickerDialog = false
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(parseColor(acc.colorHex))
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "到: ${acc.name}",
-                                fontSize = 12.sp,
-                                color = if (isSelected) LuminaTransfer else MaterialTheme.colorScheme.onSurface
+                                text = acc.name,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
+                                ),
+                                color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
                 }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Numeric Keypad
-            NumericKeypad(
-                inputExpression = inputExpression,
-                onExpressionChanged = { inputExpression = it },
-                onSaveClicked = {
-                    val cents = parseAmountCents(inputExpression)
-                    if (cents <= 0) {
-                        Toast.makeText(context, "请输入有效金额", Toast.LENGTH_SHORT).show()
-                        return@NumericKeypad
-                    }
-                    if (currentType == TransactionType.TRANSFER && selectedSourceAccountId == selectedTargetAccountId) {
-                        Toast.makeText(context, "转出账户与转入账户不能相同", Toast.LENGTH_SHORT).show()
-                        return@NumericKeypad
-                    }
-
-                    val record = TransactionRecord(
-                        type = currentType,
-                        amountCents = cents,
-                        categoryId = if (currentType == TransactionType.TRANSFER) 0L else selectedCategoryId,
-                        sourceAccountId = selectedSourceAccountId,
-                        targetAccountId = if (currentType == TransactionType.TRANSFER) selectedTargetAccountId else null,
-                        timestamp = System.currentTimeMillis(),
-                        note = note.trim()
-                    )
-                    onSaveTransaction(record)
-                    onDismiss()
-                }
-            )
-        }
+            },
+            confirmButton = {}
+        )
     }
 }

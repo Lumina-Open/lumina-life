@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.map
 import org.lumina.ledger.data.db.LedgerDatabase
 import org.lumina.ledger.model.AccountItem
 import org.lumina.ledger.model.AccountType
+import org.lumina.ledger.model.BudgetStatus
 import org.lumina.ledger.model.CategoryBreakdown
 import org.lumina.ledger.model.CategoryItem
 import org.lumina.ledger.model.DailyGroup
@@ -142,8 +143,27 @@ class LedgerRepository(private val database: LedgerDatabase) {
         return database.insertTransaction(record)
     }
 
+    fun updateTransaction(record: TransactionRecord) {
+        database.updateTransaction(record)
+    }
+
     fun deleteTransaction(id: Long) {
         database.deleteTransaction(id)
+    }
+
+    fun getMonthlyBudgetStatus(yearMonth: String, budgetCentsFlow: Flow<Long>): Flow<BudgetStatus> {
+        return combine(getMonthlySummary(yearMonth), budgetCentsFlow) { summary, budgetCents ->
+            val spent = summary.totalExpenseCents
+            val remaining = budgetCents - spent
+            val pct = if (budgetCents > 0) spent.toFloat() / budgetCents.toFloat() else 0f
+            BudgetStatus(
+                totalBudgetCents = budgetCents,
+                spentCents = spent,
+                remainingCents = remaining,
+                usagePercentage = pct,
+                isOverBudget = budgetCents > 0 && spent > budgetCents
+            )
+        }
     }
 
     fun transfer(

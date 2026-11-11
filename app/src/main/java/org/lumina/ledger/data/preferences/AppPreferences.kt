@@ -37,6 +37,12 @@ class AppPreferences(context: Context) {
     private val _maskBalanceFlow = MutableStateFlow(isMaskBalanceEnabled())
     val maskBalanceFlow: StateFlow<Boolean> = _maskBalanceFlow.asStateFlow()
 
+    private val _monthlyBudgetCentsFlow = MutableStateFlow(getMonthlyBudgetCents())
+    val monthlyBudgetCentsFlow: StateFlow<Long> = _monthlyBudgetCentsFlow.asStateFlow()
+
+    private val _quickEntryOnLaunchFlow = MutableStateFlow(isQuickEntryOnLaunchEnabled())
+    val quickEntryOnLaunchFlow: StateFlow<Boolean> = _quickEntryOnLaunchFlow.asStateFlow()
+
     fun getThemeMode(): AppThemeMode {
         val name = prefs.getString(KEY_THEME_MODE, AppThemeMode.SLATE.name)
         return try {
@@ -95,11 +101,31 @@ class AppPreferences(context: Context) {
         _maskBalanceFlow.value = enabled
     }
 
+    fun getMonthlyBudgetCents(): Long {
+        return prefs.getLong(KEY_MONTHLY_BUDGET, 0L)
+    }
+
+    fun setMonthlyBudgetCents(cents: Long) {
+        prefs.edit().putLong(KEY_MONTHLY_BUDGET, cents).apply()
+        _monthlyBudgetCentsFlow.value = cents
+    }
+
+    fun isQuickEntryOnLaunchEnabled(): Boolean {
+        return prefs.getBoolean(KEY_QUICK_ENTRY_ON_LAUNCH, false)
+    }
+
+    fun setQuickEntryOnLaunch(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_QUICK_ENTRY_ON_LAUNCH, enabled).apply()
+        _quickEntryOnLaunchFlow.value = enabled
+    }
+
     companion object {
         private const val PREFS_NAME = "lumina_ledger_prefs"
         private const val KEY_THEME_MODE = "key_theme_mode"
         private const val KEY_CURRENCY_CODE = "key_currency_code"
         private const val KEY_BIOMETRIC_ENABLED = "key_biometric_enabled"
         private const val KEY_MASK_BALANCE = "key_mask_balance"
+        private const val KEY_MONTHLY_BUDGET = "key_monthly_budget"
+        private const val KEY_QUICK_ENTRY_ON_LAUNCH = "key_quick_entry_on_launch"
     }
 }

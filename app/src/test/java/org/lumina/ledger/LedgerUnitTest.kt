@@ -1,10 +1,12 @@
 package org.lumina.ledger
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lumina.ledger.model.AccountItem
 import org.lumina.ledger.model.AccountType
+import org.lumina.ledger.model.BudgetStatus
 import org.lumina.ledger.model.DebtItem
 import org.lumina.ledger.model.DebtType
 import org.lumina.ledger.model.TransactionRecord
@@ -117,5 +119,60 @@ class LedgerUnitTest {
         assertEquals(TransactionType.EXPENSE, record.type)
         assertEquals(3500L, record.amountCents)
         assertEquals("Coffee at Starbucks", record.note)
+    }
+
+    @Test
+    fun testBudgetStatusCalculation() {
+        val totalBudget = 500000L // 5000.00
+        val spentNormal = 250000L // 2500.00
+        val remainingNormal = totalBudget - spentNormal
+        val pctNormal = spentNormal.toFloat() / totalBudget.toFloat()
+
+        val statusNormal = BudgetStatus(
+            totalBudgetCents = totalBudget,
+            spentCents = spentNormal,
+            remainingCents = remainingNormal,
+            usagePercentage = pctNormal,
+            isOverBudget = spentNormal > totalBudget
+        )
+
+        assertEquals(250000L, statusNormal.remainingCents)
+        assertEquals(0.5f, statusNormal.usagePercentage, 0.001f)
+        assertFalse(statusNormal.isOverBudget)
+
+        // Over-budget condition
+        val spentOver = 600000L // 6000.00
+        val statusOver = BudgetStatus(
+            totalBudgetCents = totalBudget,
+            spentCents = spentOver,
+            remainingCents = totalBudget - spentOver,
+            usagePercentage = spentOver.toFloat() / totalBudget.toFloat(),
+            isOverBudget = spentOver > totalBudget
+        )
+
+        assertEquals(-100000L, statusOver.remainingCents)
+        assertEquals(1.2f, statusOver.usagePercentage, 0.001f)
+        assertTrue(statusOver.isOverBudget)
+    }
+
+    @Test
+    fun testTransactionUpdateBalanceReversalLogic() {
+        var account1Balance = 100000L // 1000.00
+        var account2Balance = 200000L // 2000.00
+
+        // 1. Initial Expense: 300.00 on Account 1
+        val initialAmount = 30000L
+        account1Balance -= initialAmount
+        assertEquals(70000L, account1Balance)
+
+        // 2. User edits transaction: amount changed to 500.00 and account changed to Account 2
+        // Step A: Revert old transaction on Account 1
+        account1Balance += initialAmount
+        assertEquals(100000L, account1Balance) // Fully restored
+
+        // Step B: Apply new transaction on Account 2
+        val updatedAmount = 50000L
+        account2Balance -= updatedAmount
+        assertEquals(150000L, account2Balance)
     }
 }

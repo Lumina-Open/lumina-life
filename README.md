@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Android-0284C7?style=for-the-badge&logo=android&logoColor=white" alt="Android" />
-  <img src="https://img.shields.io/badge/Version-1.0.4-blueviolet?style=for-the-badge" alt="Version 1.0.4" />
+  <img src="https://img.shields.io/badge/Version-1.1.0-blueviolet?style=for-the-badge" alt="Version 1.1.0" />
   <img src="https://img.shields.io/badge/Kotlin-2.2.20-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin 2.2" />
   <img src="https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Material 3" />
   <img src="https://img.shields.io/badge/Privacy-100%25_Offline-059669?style=for-the-badge" alt="Pure Offline" />
@@ -11,18 +11,30 @@
 
 <p align="center">
   <b>A Minimalist, Privacy-First Personal Life Accounting &amp; Ledger Application for Android</b><br/>
-  <i>100% Pure Kotlin · 3-Second Lightning Entry · Multi-Account Net Worth · Pure Canvas Visualizations · Biometric Protection · Zero Ads · Zero Telemetry</i>
+  <i>100% Pure Kotlin · Android Material 3 Expressive · 3-Second Lightning Entry with 'Save & Continue' · Expense Calendar &amp; Stream Timeline · Monthly Budget Progress · Multi-Account Net Worth · Pure Canvas Visualizations · Biometric Protection · Zero Ads · Zero Telemetry</i>
 </p>
 
 ---
 
 ## 🌟 Key Features
 
-### ⚡ 3-Second Lightning Entry (极速记账)
+### ⚡ 3-Second Lightning Entry (极速记账 & 连续录入)
 - **Ergonomic Built-in Keypad**: Zero software keyboard layout shifts;
-- **Integrated Arithmetic**: Quick `+` and `-` calculations directly in the keypad;
-- **Tactile Haptic Feedback**: Subtle vibration on every tap;
-- **Expense, Income & Transfer**: Instant one-tap mode switching.
+- **Integrated Arithmetic**: Quick `+` and `-` calculations with live evaluated previews directly in the keypad;
+- **"Save & Continue" (再记一笔)**: High-efficiency continuous recording without modal re-opening;
+- **Multi-Column Category Grid**: Intuitive 5-column category icon grid with tactile feedback;
+- **Auxiliary Action Strip**: Native M3 AssistChips for one-tap date picking (Today/Yesterday/Custom via M3 DatePicker), payment account switching, and quick tags;
+- **Expense, Income & Transfer**: Native M3 `SingleChoiceSegmentedButtonRow` mode switching.
+
+### 📅 Dual View Modes: Stream Timeline & Expense Calendar (收支日历与流水双视图)
+- **Stream Timeline**: Date-grouped ledger feed with daily summary headers;
+- **Monthly Expense Calendar**: 7-column calendar grid showing daily expense totals and indicators; click any day to expand its ledger immediately below;
+- **Transaction Detail & In-place Editing**: View full transaction metadata, edit amounts/accounts/notes seamlessly, or delete with atomic balance restoration.
+
+### 🎯 Monthly Budget Management (月度预算进度)
+- **M3 Linear Progress Indicator**: Real-time spending progress with round stroke caps;
+- **Threshold Warnings**: Automatic color transitions (Primary <80%, Amber Warning 80-100%, Crimson Alert >100%);
+- **Remaining Budget Computation**: Instant view of remaining quota or over-budget amounts.
 
 ### 💼 Multi-Account & Net Worth Management (多账户资产总览)
 - **Net Assets Tracking**: Real-time `Net Worth = Total Assets - Total Liabilities`;

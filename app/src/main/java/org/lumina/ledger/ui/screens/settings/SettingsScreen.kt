@@ -24,11 +24,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -59,6 +61,7 @@ import kotlinx.coroutines.launch
 import org.lumina.ledger.data.preferences.AppPreferences
 import org.lumina.ledger.data.preferences.AppThemeMode
 import org.lumina.ledger.data.repository.LedgerRepository
+import org.lumina.ledger.ui.components.parseAmountCents
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -78,9 +81,28 @@ fun SettingsScreen(
     val currencyCode by preferences.currencyCodeFlow.collectAsState()
     val isBiometricEnabled by preferences.biometricEnabledFlow.collectAsState()
     val isMaskBalance by preferences.maskBalanceFlow.collectAsState()
+    val monthlyBudgetCents by preferences.monthlyBudgetCentsFlow.collectAsState()
+    val quickEntryOnLaunch by preferences.quickEntryOnLaunchFlow.collectAsState()
+
+    val (appVersionName, appVersionCode) = remember(context) {
+        try {
+            val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+            val vName = pInfo.versionName ?: "1.1.0"
+            val vCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                pInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pInfo.versionCode.toLong()
+            }
+            vName to vCode
+        } catch (_: Exception) {
+            "1.1.0" to 6L
+        }
+    }
 
     var showThemeDialog by remember { mutableStateOf(false) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
+    var showBudgetDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showRestoreDialog by remember { mutableStateOf(false) }
 
@@ -110,6 +132,27 @@ fun SettingsScreen(
                 title = "主货币符号",
                 subtitle = "$currencyCode (${preferences.getCurrencySymbol()})",
                 onClick = { showCurrencyDialog = true }
+            )
+        }
+
+        // Bookkeeping Habits & Budget
+        SettingsSection(title = "记账习惯与预算") {
+            SettingsClickItem(
+                icon = Icons.Default.Tune,
+                title = "月度支出预算",
+                subtitle = if (monthlyBudgetCents > 0) {
+                    "${preferences.getCurrencySymbol()}${String.format(Locale.US, "%.2f", monthlyBudgetCents / 100.0)} / 月"
+                } else {
+                    "未设置 (点击配置消费上限与超支提醒)"
+                },
+                onClick = { showBudgetDialog = true }
+            )
+            SettingsSwitchItem(
+                icon = Icons.Default.FlashOn,
+                title = "启动即打开记账",
+                subtitle = "冷启动应用时直接弹出极速记账面板",
+                checked = quickEntryOnLaunch,
+                onCheckedChange = { preferences.setQuickEntryOnLaunch(it) }
             )
         }
 
@@ -192,7 +235,7 @@ fun SettingsScreen(
             SettingsClickItem(
                 icon = Icons.Default.Info,
                 title = "关于 Lumina Life",
-                subtitle = "版本 1.0.4 · 开发者 eddy",
+                subtitle = "版本 $appVersionName · 开发者 eddy",
                 onClick = { showAboutDialog = true }
             )
         }
@@ -236,6 +279,53 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {}
+        )
+    }
+
+    // Budget Dialog
+    if (showBudgetDialog) {
+        var budgetInputStr by remember {
+            mutableStateOf(
+                if (monthlyBudgetCents > 0) (monthlyBudgetCents / 100.0).toString() else ""
+            )
+        }
+
+        AlertDialog(
+            onDismissRequest = { showBudgetDialog = false },
+            title = { Text("设置月度支出预算") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "设置每月期望的消费上限，超出或接近时将自动给出视觉警戒。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = budgetInputStr,
+                        onValueChange = { budgetInputStr = it },
+                        label = { Text("每月预算金额 (${preferences.getCurrencySymbol()})") },
+                        placeholder = { Text("例如 5000 (输入 0 取消预算)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cents = parseAmountCents(budgetInputStr)
+                        preferences.setMonthlyBudgetCents(cents)
+                        showBudgetDialog = false
+                    }
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBudgetDialog = false }) {
+                    Text("取消")
+                }
+            }
         )
     }
 
@@ -286,7 +376,7 @@ fun SettingsScreen(
             title = { Text("Lumina Life") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("版本: 1.0.4 (Build 5)")
+                    Text("版本: $appVersionName (Build $appVersionCode)")
                     Text("开发者: eddy")
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(

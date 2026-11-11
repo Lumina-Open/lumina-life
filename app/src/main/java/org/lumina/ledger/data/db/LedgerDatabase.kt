@@ -417,6 +417,99 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
+    fun updateTransaction(record: TransactionRecord) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var oldRecord: TransactionRecord? = null
+            db.rawQuery("SELECT * FROM $TABLE_TRANSACTIONS WHERE $COL_TX_ID = ?", arrayOf(record.id.toString())).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    oldRecord = cursorToTransaction(cursor)
+                }
+            }
+
+            if (oldRecord != null) {
+                // 1. Revert old record's account balance impact
+                when (oldRecord!!.type) {
+                    TransactionType.EXPENSE -> {
+                        db.execSQL(
+                            "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE + ? WHERE $COL_ACC_ID = ?",
+                            arrayOf(oldRecord!!.amountCents, oldRecord!!.sourceAccountId)
+                        )
+                    }
+                    TransactionType.INCOME -> {
+                        db.execSQL(
+                            "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE - ? WHERE $COL_ACC_ID = ?",
+                            arrayOf(oldRecord!!.amountCents, oldRecord!!.sourceAccountId)
+                        )
+                    }
+                    TransactionType.TRANSFER -> {
+                        if (oldRecord!!.targetAccountId != null) {
+                            db.execSQL(
+                                "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE + ? WHERE $COL_ACC_ID = ?",
+                                arrayOf(oldRecord!!.amountCents, oldRecord!!.sourceAccountId)
+                            )
+                            db.execSQL(
+                                "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE - ? WHERE $COL_ACC_ID = ?",
+                                arrayOf(oldRecord!!.amountCents, oldRecord!!.targetAccountId)
+                            )
+                        }
+                    }
+                }
+
+                // 2. Apply new record's account balance impact
+                when (record.type) {
+                    TransactionType.EXPENSE -> {
+                        db.execSQL(
+                            "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE - ? WHERE $COL_ACC_ID = ?",
+                            arrayOf(record.amountCents, record.sourceAccountId)
+                        )
+                    }
+                    TransactionType.INCOME -> {
+                        db.execSQL(
+                            "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE + ? WHERE $COL_ACC_ID = ?",
+                            arrayOf(record.amountCents, record.sourceAccountId)
+                        )
+                    }
+                    TransactionType.TRANSFER -> {
+                        if (record.targetAccountId != null) {
+                            db.execSQL(
+                                "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE - ? WHERE $COL_ACC_ID = ?",
+                                arrayOf(record.amountCents, record.sourceAccountId)
+                            )
+                            db.execSQL(
+                                "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE + ? WHERE $COL_ACC_ID = ?",
+                                arrayOf(record.amountCents, record.targetAccountId)
+                            )
+                        }
+                    }
+                }
+
+                // 3. Update transaction row
+                val cv = ContentValues().apply {
+                    put(COL_TX_TYPE, record.type.name)
+                    put(COL_TX_AMOUNT, record.amountCents)
+                    put(COL_TX_CAT_ID, record.categoryId)
+                    put(COL_TX_SRC_ACC_ID, record.sourceAccountId)
+                    if (record.targetAccountId != null) {
+                        put(COL_TX_TGT_ACC_ID, record.targetAccountId)
+                    } else {
+                        putNull(COL_TX_TGT_ACC_ID)
+                    }
+                    put(COL_TX_TIMESTAMP, record.timestamp)
+                    put(COL_TX_NOTE, record.note)
+                    put(COL_TX_TAGS, record.tags)
+                }
+                db.update(TABLE_TRANSACTIONS, cv, "$COL_TX_ID = ?", arrayOf(record.id.toString()))
+            }
+
+            db.setTransactionSuccessful()
+            refreshAll()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     // --- Debt & Liability Operations ---
 
     fun insertDebt(debt: DebtItem): Long {

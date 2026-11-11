@@ -169,11 +169,15 @@ private fun MainLedgerScaffold(
     val preferences = app.preferences
 
     val dailyGroups by repository.dailyGroups.collectAsState(initial = emptyList())
+    val allTransactions by repository.transactions.collectAsState()
     val categories by repository.categories.collectAsState()
     val accounts by repository.accounts.collectAsState()
+    val monthlyBudgetCents by preferences.monthlyBudgetCentsFlow.collectAsState()
+    val quickEntryOnLaunch by preferences.quickEntryOnLaunchFlow.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    var showQuickEntry by remember { mutableStateOf(false) }
+    var showQuickEntry by remember { mutableStateOf(quickEntryOnLaunch) }
+    var editingTransaction by remember { mutableStateOf<org.lumina.ledger.model.TransactionRecord?>(null) }
     var showMortgageScreen by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -249,13 +253,24 @@ private fun MainLedgerScaffold(
             when (selectedTab) {
                 0 -> LedgerScreen(
                     dailyGroups = dailyGroups,
+                    allTransactions = allTransactions,
                     categories = categories,
                     accounts = accounts,
                     currencySymbol = currencySymbol,
                     isMasked = isMasked,
+                    monthlyBudgetCents = monthlyBudgetCents,
                     onToggleMask = onToggleMask,
+                    onSetMonthlyBudget = { preferences.setMonthlyBudgetCents(it) },
+                    onEditTransaction = { tx ->
+                        editingTransaction = tx
+                        showQuickEntry = true
+                    },
                     onDeleteTransaction = { id ->
                         repository.deleteTransaction(id)
+                    },
+                    onQuickAdd = {
+                        editingTransaction = null
+                        showQuickEntry = true
                     }
                 )
                 1 -> AnalyticsScreen(
@@ -284,13 +299,21 @@ private fun MainLedgerScaffold(
             categories = categories,
             accounts = accounts,
             currencySymbol = currencySymbol,
+            editingTransaction = editingTransaction,
             onDismiss = {
                 scope.launch { sheetState.hide() }.invokeOnCompletion {
                     showQuickEntry = false
+                    editingTransaction = null
                 }
             },
             onSaveTransaction = { record ->
                 repository.addTransaction(record)
+            },
+            onUpdateTransaction = { record ->
+                repository.updateTransaction(record)
+            },
+            onDeleteTransaction = { id ->
+                repository.deleteTransaction(id)
             }
         )
     }

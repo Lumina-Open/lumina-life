@@ -70,3 +70,11 @@ data class MonthlySummary(
     val netBalanceCents: Long,
     val categoryBreakdowns: List<CategoryBreakdown>
 )
+
+data class BudgetStatus(
+    val totalBudgetCents: Long,
+    val spentCents: Long,
+    val remainingCents: Long,
+    val usagePercentage: Float, // 0.0f to 1.0f+
+    val isOverBudget: Boolean
+)

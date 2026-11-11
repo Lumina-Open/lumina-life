@@ -1,5 +1,6 @@
 package org.lumina.ledger.ui.screens.ledger
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,22 +19,35 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,59 +65,102 @@ import org.lumina.ledger.model.DailyGroup
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import org.lumina.ledger.ui.components.AmountText
+import org.lumina.ledger.ui.components.getCategoryIcon
+import org.lumina.ledger.ui.components.parseAmountCents
 import org.lumina.ledger.ui.components.parseColor
 import org.lumina.ledger.ui.theme.LuminaExpense
 import org.lumina.ledger.ui.theme.LuminaIncome
 import org.lumina.ledger.ui.theme.LuminaTransfer
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LedgerScreen(
     dailyGroups: List<DailyGroup>,
+    allTransactions: List<TransactionRecord>,
     categories: List<CategoryItem>,
     accounts: List<AccountItem>,
     currencySymbol: String,
     isMasked: Boolean,
+    monthlyBudgetCents: Long,
     onToggleMask: () -> Unit,
+    onSetMonthlyBudget: (Long) -> Unit,
+    onEditTransaction: (TransactionRecord) -> Unit,
     onDeleteTransaction: (Long) -> Unit,
+    onQuickAdd: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var selectedViewMode by remember { mutableIntStateOf(0) } // 0: 流水明细, 1: 收支日历
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilterType by remember { mutableStateOf<TransactionType?>(null) }
+
+    var currentYearMonth by remember {
+        val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
+        mutableStateOf(sdf.format(Date()))
+    }
+
+    var selectedTxForDetail by remember { mutableStateOf<TransactionRecord?>(null) }
     var txToDelete by remember { mutableStateOf<TransactionRecord?>(null) }
+    var showBudgetDialog by remember { mutableStateOf(false) }
 
     val categoriesMap = remember(categories) { categories.associateBy { it.id } }
     val accountsMap = remember(accounts) { accounts.associateBy { it.id } }
 
-    // Calculate overall month stats
-    val totalExpense = dailyGroups.sumOf { it.totalExpenseCents }
-    val totalIncome = dailyGroups.sumOf { it.totalIncomeCents }
-    val netBalance = totalIncome - totalExpense
+    val detailSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    // Filter transactions
-    val filteredDailyGroups = remember(dailyGroups, searchQuery, selectedFilterType) {
-        if (searchQuery.isBlank() && selectedFilterType == null) {
-            dailyGroups
-        } else {
-            dailyGroups.mapNotNull { group ->
-                val matchingTx = group.transactions.filter { tx ->
-                    val typeMatch = selectedFilterType == null || tx.type == selectedFilterType
-                    val catName = categoriesMap[tx.categoryId]?.name ?: ""
-                    val queryMatch = searchQuery.isBlank() ||
-                            tx.note.contains(searchQuery, ignoreCase = true) ||
-                            catName.contains(searchQuery, ignoreCase = true)
-                    typeMatch && queryMatch
-                }
-                if (matchingTx.isNotEmpty()) {
-                    group.copy(
-                        totalExpenseCents = matchingTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents },
-                        totalIncomeCents = matchingTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents },
-                        transactions = matchingTx
-                    )
-                } else null
+    fun shiftMonth(delta: Int) {
+        val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
+        val cal = Calendar.getInstance()
+        try {
+            cal.time = sdf.parse(currentYearMonth) ?: Date()
+            cal.add(Calendar.MONTH, delta)
+            currentYearMonth = sdf.format(cal.time)
+        } catch (_: Exception) {}
+    }
+
+    // Filter transactions by selected month
+    val monthTransactions = remember(allTransactions, currentYearMonth) {
+        val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
+        allTransactions.filter { sdf.format(Date(it.timestamp)) == currentYearMonth }
+    }
+
+    // Month totals
+    val monthExpenseCents = remember(monthTransactions) {
+        monthTransactions.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents }
+    }
+    val monthIncomeCents = remember(monthTransactions) {
+        monthTransactions.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents }
+    }
+    val monthNetBalanceCents = monthIncomeCents - monthExpenseCents
+
+    // Budget utilization
+    val budgetUsagePct = if (monthlyBudgetCents > 0) {
+        monthExpenseCents.toFloat() / monthlyBudgetCents.toFloat()
+    } else 0f
+    val remainingBudgetCents = monthlyBudgetCents - monthExpenseCents
+    val isOverBudget = monthlyBudgetCents > 0 && monthExpenseCents > monthlyBudgetCents
+
+    // Filter daily groups for Timeline view
+    val filteredDailyGroups = remember(dailyGroups, currentYearMonth, searchQuery, selectedFilterType) {
+        dailyGroups.filter { it.dateString.startsWith(currentYearMonth) }.mapNotNull { group ->
+            val matchingTx = group.transactions.filter { tx ->
+                val typeMatch = selectedFilterType == null || tx.type == selectedFilterType
+                val catName = categoriesMap[tx.categoryId]?.name ?: ""
+                val queryMatch = searchQuery.isBlank() ||
+                        tx.note.contains(searchQuery, ignoreCase = true) ||
+                        catName.contains(searchQuery, ignoreCase = true)
+                typeMatch && queryMatch
             }
+            if (matchingTx.isNotEmpty()) {
+                group.copy(
+                    totalExpenseCents = matchingTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents },
+                    totalIncomeCents = matchingTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents },
+                    transactions = matchingTx
+                )
+            } else null
         }
     }
 
@@ -111,28 +169,40 @@ fun LedgerScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Top Overview Banner
+        // Top Overview Banner Card
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
             ),
-            shape = RoundedCornerShape(16.dp)
+            shape = RoundedCornerShape(20.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
+                // Header: Month Navigator & Privacy Mask Icon
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val sdfMonth = SimpleDateFormat("yyyy年MM月", Locale.getDefault())
-                    Text(
-                        text = sdfMonth.format(Date()),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(onClick = { shiftMonth(-1) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Prev", modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = currentYearMonth,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        IconButton(onClick = { shiftMonth(1) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next", modifier = Modifier.size(18.dp))
+                        }
+                    }
+
                     IconButton(onClick = onToggleMask) {
                         Icon(
                             imageVector = if (isMasked) Icons.Default.VisibilityOff else Icons.Default.Visibility,
@@ -142,163 +212,280 @@ fun LedgerScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
 
+                // Monthly Expense (Headline) & Summary
                 Text(
-                    text = "本月结余",
+                    text = "本月总支出",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 AmountText(
-                    amountCents = netBalance,
+                    amountCents = monthExpenseCents,
                     currencySymbol = currencySymbol,
                     isMasked = isMasked,
-                    style = MaterialTheme.typography.displayLarge.copy(fontSize = 28.sp),
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = MaterialTheme.typography.displayMedium.copy(fontSize = 32.sp, fontWeight = FontWeight.Bold),
+                    color = LuminaExpense
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
+                // Income & Balance Columns
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column {
                         Text(
-                            text = "总收入",
+                            text = "本月总收入",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         AmountText(
-                            amountCents = totalIncome,
+                            amountCents = monthIncomeCents,
                             currencySymbol = currencySymbol,
                             isMasked = isMasked,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = LuminaIncome
                         )
                     }
-                    Column {
+                    Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "总支出",
+                            text = "本月结余",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         AmountText(
-                            amountCents = totalExpense,
+                            amountCents = monthNetBalanceCents,
                             currencySymbol = currencySymbol,
                             isMasked = isMasked,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = LuminaExpense
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (monthNetBalanceCents >= 0) MaterialTheme.colorScheme.onSurface else LuminaExpense
                         )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Monthly Budget Progress Bar Card (Tap to configure)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
+                        .clickable { showBudgetDialog = true }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (monthlyBudgetCents > 0) "月度预算进度" else "点击设置月度预算",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            if (monthlyBudgetCents > 0) {
+                                Text(
+                                    text = if (isOverBudget) {
+                                        "已超支 $currencySymbol${String.format(Locale.US, "%.2f", -remainingBudgetCents / 100.0)}"
+                                    } else {
+                                        "剩余 $currencySymbol${String.format(Locale.US, "%.2f", remainingBudgetCents / 100.0)} (${String.format(Locale.US, "%.0f%%", budgetUsagePct * 100f)})"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isOverBudget) LuminaExpense else if (budgetUsagePct >= 0.8f) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        if (monthlyBudgetCents > 0) {
+                            LinearProgressIndicator(
+                                progress = { budgetUsagePct.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp),
+                                color = if (isOverBudget) LuminaExpense else if (budgetUsagePct >= 0.8f) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                strokeCap = StrokeCap.Round
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Search & Filter
+        // View Mode Switcher (Native Android M3 SegmentedButtonRow)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("搜索备注或分类…", fontSize = 13.sp) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Search",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary
-                ),
-                shape = RoundedCornerShape(12.dp)
-            )
-
-            // Filter Chips
-            val filters = listOf(
-                null to "全部",
-                TransactionType.EXPENSE to "支出",
-                TransactionType.INCOME to "收入",
-                TransactionType.TRANSFER to "转账"
-            )
-            for ((type, label) in filters) {
-                val isSelected = selectedFilterType == type
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant
-                        )
-                        .clickable { selectedFilterType = type }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = 12.sp,
-                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+            val viewModes = listOf("流水明细" to Icons.AutoMirrored.Filled.FormatListBulleted, "收支日历" to Icons.Default.CalendarMonth)
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                viewModes.forEachIndexed { index, (label, icon) ->
+                    val isSelected = selectedViewMode == index
+                    SegmentedButton(
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = viewModes.size),
+                        onClick = { selectedViewMode = index },
+                        selected = isSelected,
+                        icon = {
+                            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = {
+                            Text(
+                                text = label,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
                     )
                 }
             }
         }
 
-        // Transaction Feed List
-        if (filteredDailyGroups.isEmpty()) {
-            Box(
+        if (selectedViewMode == 0) {
+            // Timeline Stream View: Search & Filters
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "暂无账目明细",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("搜索备注或分类…", fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                val filters = listOf(
+                    null to "全部",
+                    TransactionType.EXPENSE to "支出",
+                    TransactionType.INCOME to "收入",
+                    TransactionType.TRANSFER to "转账"
+                )
+                for ((type, label) in filters) {
+                    val isSelected = selectedFilterType == type
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { selectedFilterType = type },
+                        label = { Text(label, fontSize = 11.sp) },
+                        shape = RoundedCornerShape(8.dp)
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "点击底部“+”按钮，记下你的第一笔账单",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                    )
+                }
+            }
+
+            // Stream Feed
+            if (filteredDailyGroups.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "本月暂无账目明细",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TextButton(onClick = onQuickAdd) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("记下第一笔账")
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(filteredDailyGroups, key = { it.dateString }) { group ->
+                        DailyGroupItem(
+                            group = group,
+                            categoriesMap = categoriesMap,
+                            accountsMap = accountsMap,
+                            currencySymbol = currencySymbol,
+                            isMasked = isMasked,
+                            onItemClick = { tx -> selectedTxForDetail = tx }
+                        )
+                    }
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(filteredDailyGroups, key = { it.dateString }) { group ->
-                    DailyGroupItem(
-                        group = group,
-                        categoriesMap = categoriesMap,
-                        accountsMap = accountsMap,
-                        currencySymbol = currencySymbol,
-                        isMasked = isMasked,
-                        onItemClick = { txToDelete = it }
-                    )
-                }
-            }
+            // Calendar View
+            LedgerCalendarView(
+                currentYearMonth = currentYearMonth,
+                transactions = monthTransactions,
+                categoriesMap = categoriesMap,
+                accountsMap = accountsMap,
+                currencySymbol = currencySymbol,
+                isMasked = isMasked,
+                onTransactionClick = { tx -> selectedTxForDetail = tx },
+                onQuickAdd = onQuickAdd
+            )
         }
+    }
+
+    // Transaction Detail Sheet
+    if (selectedTxForDetail != null) {
+        val tx = selectedTxForDetail!!
+        TransactionDetailSheet(
+            sheetState = detailSheetState,
+            transaction = tx,
+            category = categoriesMap[tx.categoryId],
+            sourceAccount = accountsMap[tx.sourceAccountId],
+            targetAccount = tx.targetAccountId?.let { accountsMap[it] },
+            currencySymbol = currencySymbol,
+            isMasked = isMasked,
+            onDismiss = { selectedTxForDetail = null },
+            onEdit = {
+                selectedTxForDetail = null
+                onEditTransaction(tx)
+            },
+            onDelete = {
+                selectedTxForDetail = null
+                txToDelete = tx
+            }
+        )
     }
 
     // Delete Confirmation Dialog
@@ -326,6 +513,53 @@ fun LedgerScreen(
             }
         )
     }
+
+    // Monthly Budget Dialog
+    if (showBudgetDialog) {
+        var budgetInputStr by remember {
+            mutableStateOf(
+                if (monthlyBudgetCents > 0) (monthlyBudgetCents / 100.0).toString() else ""
+            )
+        }
+
+        AlertDialog(
+            onDismissRequest = { showBudgetDialog = false },
+            title = { Text("设置月度支出预算") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "设置每月期望的消费上限，超出或接近时将自动给出视觉警戒。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = budgetInputStr,
+                        onValueChange = { budgetInputStr = it },
+                        label = { Text("每月预算金额 ($currencySymbol)") },
+                        placeholder = { Text("例如 5000") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cents = parseAmountCents(budgetInputStr)
+                        onSetMonthlyBudget(cents)
+                        showBudgetDialog = false
+                    }
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBudgetDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -339,7 +573,7 @@ private fun DailyGroupItem(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -372,10 +606,10 @@ private fun DailyGroupItem(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             // Transaction Rows
-            group.transactions.forEachIndexed { index, tx ->
+            group.transactions.forEach { tx ->
                 val cat = categoriesMap[tx.categoryId]
                 val catColor = cat?.let { parseColor(it.colorHex) } ?: MaterialTheme.colorScheme.primary
                 val srcAcc = accountsMap[tx.sourceAccountId]
@@ -403,15 +637,19 @@ private fun DailyGroupItem(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (tx.type == TransactionType.TRANSFER) "⇄" else (cat?.name?.take(1) ?: "账"),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = when (tx.type) {
+                        Icon(
+                            imageVector = if (tx.type == TransactionType.TRANSFER) {
+                                getCategoryIcon("account_balance_wallet")
+                            } else {
+                                getCategoryIcon(cat?.iconName ?: "")
+                            },
+                            contentDescription = null,
+                            tint = when (tx.type) {
                                 TransactionType.EXPENSE -> catColor
                                 TransactionType.INCOME -> LuminaIncome
                                 TransactionType.TRANSFER -> LuminaTransfer
-                            }
+                            },
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
