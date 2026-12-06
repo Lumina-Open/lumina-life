@@ -14,6 +14,7 @@ import org.lumina.ledger.model.DailyGroup
 import org.lumina.ledger.model.DebtItem
 import org.lumina.ledger.model.DebtRepaymentRecord
 import org.lumina.ledger.model.MonthlySummary
+import org.lumina.ledger.model.RecurringTransaction
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import java.io.File
@@ -29,6 +30,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
     val categories: StateFlow<List<CategoryItem>> = database.categoriesFlow
     val debts: StateFlow<List<DebtItem>> = database.debtsFlow
     val repayments: StateFlow<List<DebtRepaymentRecord>> = database.repaymentsFlow
+    val recurringTransactions: StateFlow<List<RecurringTransaction>> = database.recurringTransactionsFlow
 
     // Group transactions by date
     val dailyGroups: Flow<List<DailyGroup>> = transactions.map { txList ->
@@ -223,6 +225,40 @@ class LedgerRepository(private val database: LedgerDatabase) {
 
     fun addCategory(name: String, type: TransactionType, iconName: String, colorHex: String): Long {
         return database.insertCategory(name, type, iconName, colorHex)
+    }
+
+    fun addRecurringTransaction(rule: RecurringTransaction): Long {
+        return database.insertRecurringTransaction(rule)
+    }
+
+    fun updateRecurringTransaction(rule: RecurringTransaction) {
+        database.updateRecurringTransaction(rule)
+    }
+
+    fun setRecurringTransactionEnabled(id: Long, enabled: Boolean) {
+        database.setRecurringTransactionEnabled(id, enabled)
+    }
+
+    fun deleteRecurringTransaction(id: Long) {
+        database.deleteRecurringTransaction(id)
+    }
+
+    /**
+     * Records an ad-hoc transaction immediately from a recurring template without altering
+     * the rule's monthly schedule tracking.
+     */
+    fun executeRecurringNow(rule: RecurringTransaction): Long {
+        val record = TransactionRecord(
+            type = rule.type,
+            amountCents = rule.amountCents,
+            categoryId = rule.categoryId,
+            sourceAccountId = rule.sourceAccountId,
+            targetAccountId = rule.targetAccountId,
+            timestamp = System.currentTimeMillis(),
+            note = rule.note.ifBlank { rule.name },
+            tags = "固定账单"
+        )
+        return database.insertTransaction(record)
     }
 
     suspend fun exportToCsv(file: File): Result<Int> = database.exportToCsv(file)

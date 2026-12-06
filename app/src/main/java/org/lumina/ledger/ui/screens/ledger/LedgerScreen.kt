@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -91,6 +92,7 @@ fun LedgerScreen(
     onEditTransaction: (TransactionRecord) -> Unit,
     onDeleteTransaction: (Long) -> Unit,
     onQuickAdd: () -> Unit,
+    onOpenRecurringTransactions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedViewMode by remember { mutableIntStateOf(0) } // 0: 流水明细, 1: 收支日历
@@ -203,12 +205,21 @@ fun LedgerScreen(
                         }
                     }
 
-                    IconButton(onClick = onToggleMask) {
-                        Icon(
-                            imageVector = if (isMasked) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = "Toggle Balance Privacy",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onOpenRecurringTransactions) {
+                            Icon(
+                                imageVector = Icons.Default.EventRepeat,
+                                contentDescription = "每月固定账单",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = onToggleMask) {
+                            Icon(
+                                imageVector = if (isMasked) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Toggle Balance Privacy",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 

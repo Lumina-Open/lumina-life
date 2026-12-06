@@ -78,3 +78,21 @@ data class BudgetStatus(
     val usagePercentage: Float, // 0.0f to 1.0f+
     val isOverBudget: Boolean
 )
+
+data class RecurringTransaction(
+    val id: Long = 0,
+    val name: String,
+    val type: TransactionType,
+    val amountCents: Long,
+    val categoryId: Long,
+    val sourceAccountId: Long,
+    val targetAccountId: Long? = null,
+    val dayOfMonth: Int,                        // 1..31
+    val hourOfDay: Int = 9,                     // 0..23
+    val minute: Int = 0,                        // 0..59
+    val isEnabled: Boolean = true,
+    val startYearMonth: String,                 // "YYYY-MM"
+    val lastExecutedYearMonth: String? = null,  // "YYYY-MM"
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)

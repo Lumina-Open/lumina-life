@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Info
@@ -72,6 +73,7 @@ fun SettingsScreen(
     preferences: AppPreferences,
     repository: LedgerRepository,
     onOpenMortgageCalculator: () -> Unit = {},
+    onOpenRecurringTransactions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -83,6 +85,8 @@ fun SettingsScreen(
     val isMaskBalance by preferences.maskBalanceFlow.collectAsState()
     val monthlyBudgetCents by preferences.monthlyBudgetCentsFlow.collectAsState()
     val quickEntryOnLaunch by preferences.quickEntryOnLaunchFlow.collectAsState()
+    val recurringRules by repository.recurringTransactions.collectAsState()
+    val activeRecurringCount = remember(recurringRules) { recurringRules.count { it.isEnabled } }
 
     val (appVersionName, appVersionCode) = remember(context) {
         try {
@@ -153,6 +157,16 @@ fun SettingsScreen(
                 subtitle = "冷启动应用时直接弹出极速记账面板",
                 checked = quickEntryOnLaunch,
                 onCheckedChange = { preferences.setQuickEntryOnLaunch(it) }
+            )
+            SettingsClickItem(
+                icon = Icons.Default.EventRepeat,
+                title = "每月固定账单",
+                subtitle = if (activeRecurringCount > 0) {
+                    "已启用 $activeRecurringCount 项，到点自动录入账单"
+                } else {
+                    "未设置 (房租、工资、订阅等每月自动记账)"
+                },
+                onClick = onOpenRecurringTransactions
             )
         }
 

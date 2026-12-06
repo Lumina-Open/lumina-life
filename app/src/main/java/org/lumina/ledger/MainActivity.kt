@@ -53,11 +53,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.launch
+import org.lumina.ledger.core.recurring.RecurringTransactionScheduler
 import org.lumina.ledger.ui.screens.accounts.AccountsScreen
 import org.lumina.ledger.ui.screens.analytics.AnalyticsScreen
 import org.lumina.ledger.ui.screens.entry.QuickEntryBottomSheet
 import org.lumina.ledger.ui.screens.ledger.LedgerScreen
 import org.lumina.ledger.ui.screens.mortgage.MortgageCalculatorScreen
+import org.lumina.ledger.ui.screens.recurring.RecurringTransactionsScreen
 import org.lumina.ledger.ui.screens.settings.SettingsScreen
 import org.lumina.ledger.ui.security.BiometricHelper
 import org.lumina.ledger.ui.theme.LuminaTheme
@@ -110,6 +112,12 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val app = application as LuminaLedgerApp
+        RecurringTransactionScheduler.triggerAsync(applicationContext, app.database)
     }
 }
 
@@ -179,6 +187,7 @@ private fun MainLedgerScaffold(
     var showQuickEntry by remember { mutableStateOf(quickEntryOnLaunch) }
     var editingTransaction by remember { mutableStateOf<org.lumina.ledger.model.TransactionRecord?>(null) }
     var showMortgageScreen by remember { mutableStateOf(false) }
+    var showRecurringScreen by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
 
@@ -187,6 +196,17 @@ private fun MainLedgerScaffold(
             repository = repository,
             currencySymbol = currencySymbol,
             onBack = { showMortgageScreen = false }
+        )
+        return
+    }
+
+    if (showRecurringScreen) {
+        RecurringTransactionsScreen(
+            repository = repository,
+            database = app.database,
+            currencySymbol = currencySymbol,
+            isMasked = isMasked,
+            onBack = { showRecurringScreen = false }
         )
         return
     }
@@ -271,7 +291,8 @@ private fun MainLedgerScaffold(
                     onQuickAdd = {
                         editingTransaction = null
                         showQuickEntry = true
-                    }
+                    },
+                    onOpenRecurringTransactions = { showRecurringScreen = true }
                 )
                 1 -> AnalyticsScreen(
                     repository = repository,
@@ -287,7 +308,8 @@ private fun MainLedgerScaffold(
                 3 -> SettingsScreen(
                     preferences = preferences,
                     repository = repository,
-                    onOpenMortgageCalculator = { showMortgageScreen = true }
+                    onOpenMortgageCalculator = { showMortgageScreen = true },
+                    onOpenRecurringTransactions = { showRecurringScreen = true }
                 )
             }
         }

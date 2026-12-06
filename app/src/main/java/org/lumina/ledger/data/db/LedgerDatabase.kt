@@ -21,6 +21,7 @@ import org.lumina.ledger.model.CategoryItem
 import org.lumina.ledger.model.DebtItem
 import org.lumina.ledger.model.DebtRepaymentRecord
 import org.lumina.ledger.model.DebtType
+import org.lumina.ledger.model.RecurringTransaction
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import java.io.File
@@ -50,6 +51,9 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     private val _repaymentsFlow = MutableStateFlow<List<DebtRepaymentRecord>>(emptyList())
     val repaymentsFlow: StateFlow<List<DebtRepaymentRecord>> = _repaymentsFlow.asStateFlow()
+
+    private val _recurringTransactionsFlow = MutableStateFlow<List<RecurringTransaction>>(emptyList())
+    val recurringTransactionsFlow: StateFlow<List<RecurringTransaction>> = _recurringTransactionsFlow.asStateFlow()
 
     init {
         refreshAll()
@@ -153,19 +157,43 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         db.execSQL("CREATE INDEX idx_tx_src_acc ON $TABLE_TRANSACTIONS ($COL_TX_SRC_ACC_ID);")
         db.execSQL("CREATE INDEX idx_repay_debt_id ON $TABLE_DEBT_REPAYMENTS ($COL_REPAY_DEBT_ID);")
 
+        // 6. Recurring Transactions table (monthly auto-entry rules)
+        createRecurringTable(db)
+
         // 填充初始数据
         seedDefaultAccounts(db)
         seedDefaultCategories(db)
     }
 
+    private fun createRecurringTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_RECURRING (
+                $COL_REC_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_REC_NAME TEXT NOT NULL,
+                $COL_REC_TYPE TEXT NOT NULL,
+                $COL_REC_AMOUNT INTEGER NOT NULL,
+                $COL_REC_CAT_ID INTEGER NOT NULL,
+                $COL_REC_SRC_ACC_ID INTEGER NOT NULL,
+                $COL_REC_TGT_ACC_ID INTEGER,
+                $COL_REC_DAY INTEGER NOT NULL,
+                $COL_REC_HOUR INTEGER NOT NULL DEFAULT 9,
+                $COL_REC_MINUTE INTEGER NOT NULL DEFAULT 0,
+                $COL_REC_ENABLED INTEGER NOT NULL DEFAULT 1,
+                $COL_REC_START_YM TEXT NOT NULL,
+                $COL_REC_LAST_EXEC_YM TEXT,
+                $COL_REC_NOTE TEXT NOT NULL DEFAULT '',
+                $COL_REC_CREATED_AT INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_rec_enabled ON $TABLE_RECURRING ($COL_REC_ENABLED);")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // 开发阶段采用最优结构重建
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_DEBT_REPAYMENTS")
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_DEBTS")
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_TRANSACTIONS")
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_CATEGORIES")
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_ACCOUNTS")
-        onCreate(db)
+        if (oldVersion < 5) {
+            createRecurringTable(db)
+        }
     }
 
     private fun seedDefaultAccounts(db: SQLiteDatabase) {
@@ -247,12 +275,14 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             val transactions = queryTransactions()
             val debts = queryDebts()
             val repayments = queryRepayments()
+            val recurring = queryRecurringTransactions()
 
             _accountsFlow.value = accounts
             _categoriesFlow.value = categories
             _transactionsFlow.value = transactions
             _debtsFlow.value = debts
             _repaymentsFlow.value = repayments
+            _recurringTransactionsFlow.value = recurring
         }
     }
 
@@ -311,62 +341,81 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         return list
     }
 
+    fun queryRecurringTransactions(): List<RecurringTransaction> {
+        val list = mutableListOf<RecurringTransaction>()
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT * FROM $TABLE_RECURRING ORDER BY $COL_REC_ENABLED DESC, $COL_REC_DAY ASC, $COL_REC_HOUR ASC, $COL_REC_MINUTE ASC, $COL_REC_ID ASC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(cursorToRecurring(cursor))
+            }
+        }
+        return list
+    }
+
     // --- Atomic Transactions ---
 
     fun insertTransaction(record: TransactionRecord): Long {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val cv = ContentValues().apply {
-                put(COL_TX_TYPE, record.type.name)
-                put(COL_TX_AMOUNT, record.amountCents)
-                put(COL_TX_CAT_ID, record.categoryId)
-                put(COL_TX_SRC_ACC_ID, record.sourceAccountId)
-                if (record.targetAccountId != null) {
-                    put(COL_TX_TGT_ACC_ID, record.targetAccountId)
-                } else {
-                    putNull(COL_TX_TGT_ACC_ID)
-                }
-                put(COL_TX_TIMESTAMP, record.timestamp)
-                put(COL_TX_NOTE, record.note)
-                put(COL_TX_TAGS, record.tags)
-                put(COL_TX_CREATED_AT, record.createdAt)
-            }
-            val id = db.insert(TABLE_TRANSACTIONS, null, cv)
-
-            when (record.type) {
-                TransactionType.EXPENSE -> {
-                    db.execSQL(
-                        "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE - ? WHERE $COL_ACC_ID = ?",
-                        arrayOf(record.amountCents, record.sourceAccountId)
-                    )
-                }
-                TransactionType.INCOME -> {
-                    db.execSQL(
-                        "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE + ? WHERE $COL_ACC_ID = ?",
-                        arrayOf(record.amountCents, record.sourceAccountId)
-                    )
-                }
-                TransactionType.TRANSFER -> {
-                    if (record.targetAccountId != null) {
-                        db.execSQL(
-                            "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE - ? WHERE $COL_ACC_ID = ?",
-                            arrayOf(record.amountCents, record.sourceAccountId)
-                        )
-                        db.execSQL(
-                            "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE + ? WHERE $COL_ACC_ID = ?",
-                            arrayOf(record.amountCents, record.targetAccountId)
-                        )
-                    }
-                }
-            }
-
+            val id = insertTransactionInOpenTx(db, record)
             db.setTransactionSuccessful()
             refreshAll()
             return id
         } finally {
             db.endTransaction()
         }
+    }
+
+    private fun insertTransactionInOpenTx(db: SQLiteDatabase, record: TransactionRecord): Long {
+        val cv = ContentValues().apply {
+            put(COL_TX_TYPE, record.type.name)
+            put(COL_TX_AMOUNT, record.amountCents)
+            put(COL_TX_CAT_ID, record.categoryId)
+            put(COL_TX_SRC_ACC_ID, record.sourceAccountId)
+            if (record.targetAccountId != null) {
+                put(COL_TX_TGT_ACC_ID, record.targetAccountId)
+            } else {
+                putNull(COL_TX_TGT_ACC_ID)
+            }
+            put(COL_TX_TIMESTAMP, record.timestamp)
+            put(COL_TX_NOTE, record.note)
+            put(COL_TX_TAGS, record.tags)
+            put(COL_TX_CREATED_AT, record.createdAt)
+        }
+        val id = db.insert(TABLE_TRANSACTIONS, null, cv)
+
+        when (record.type) {
+            TransactionType.EXPENSE -> {
+                db.execSQL(
+                    "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE - ? WHERE $COL_ACC_ID = ?",
+                    arrayOf(record.amountCents, record.sourceAccountId)
+                )
+            }
+            TransactionType.INCOME -> {
+                db.execSQL(
+                    "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE + ? WHERE $COL_ACC_ID = ?",
+                    arrayOf(record.amountCents, record.sourceAccountId)
+                )
+            }
+            TransactionType.TRANSFER -> {
+                if (record.targetAccountId != null) {
+                    db.execSQL(
+                        "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE - ? WHERE $COL_ACC_ID = ?",
+                        arrayOf(record.amountCents, record.sourceAccountId)
+                    )
+                    db.execSQL(
+                        "UPDATE $TABLE_ACCOUNTS SET $COL_ACC_BALANCE = $COL_ACC_BALANCE + ? WHERE $COL_ACC_ID = ?",
+                        arrayOf(record.amountCents, record.targetAccountId)
+                    )
+                }
+            }
+        }
+
+        return id
     }
 
     fun deleteTransaction(id: Long) {
@@ -672,6 +721,128 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         return id
     }
 
+    // --- Recurring Transactions CRUD & Idempotent Execution ---
+
+    fun insertRecurringTransaction(rule: RecurringTransaction): Long {
+        val db = writableDatabase
+        val cv = recurringToContentValues(rule, includeLastExecuted = true, includeCreatedAt = true)
+        val id = db.insert(TABLE_RECURRING, null, cv)
+        refreshAll()
+        return id
+    }
+
+    fun updateRecurringTransaction(rule: RecurringTransaction) {
+        val db = writableDatabase
+        val cv = recurringToContentValues(rule, includeLastExecuted = true, includeCreatedAt = false)
+        db.update(TABLE_RECURRING, cv, "$COL_REC_ID = ?", arrayOf(rule.id.toString()))
+        refreshAll()
+    }
+
+    fun setRecurringTransactionEnabled(id: Long, enabled: Boolean) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put(COL_REC_ENABLED, if (enabled) 1 else 0)
+        }
+        db.update(TABLE_RECURRING, cv, "$COL_REC_ID = ?", arrayOf(id.toString()))
+        refreshAll()
+    }
+
+    fun deleteRecurringTransaction(id: Long) {
+        val db = writableDatabase
+        db.delete(TABLE_RECURRING, "$COL_REC_ID = ?", arrayOf(id.toString()))
+        refreshAll()
+    }
+
+    /**
+     * Atomically and idempotently records a monthly recurring bill for [yearMonth].
+     * Returns the inserted transaction ID, or null if the rule is missing, disabled,
+     * or already executed for [yearMonth] or later.
+     */
+    fun executeRecurringForMonth(
+        ruleId: Long,
+        yearMonth: String,
+        scheduledTimestamp: Long
+    ): Long? {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var rule: RecurringTransaction? = null
+            db.rawQuery(
+                "SELECT * FROM $TABLE_RECURRING WHERE $COL_REC_ID = ? LIMIT 1",
+                arrayOf(ruleId.toString())
+            ).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    rule = cursorToRecurring(cursor)
+                }
+            }
+
+            val targetRule = rule ?: return null
+            if (!targetRule.isEnabled) return null
+            if (targetRule.lastExecutedYearMonth != null && targetRule.lastExecutedYearMonth >= yearMonth) {
+                return null
+            }
+
+            val txRecord = TransactionRecord(
+                type = targetRule.type,
+                amountCents = targetRule.amountCents,
+                categoryId = targetRule.categoryId,
+                sourceAccountId = targetRule.sourceAccountId,
+                targetAccountId = targetRule.targetAccountId,
+                timestamp = scheduledTimestamp,
+                note = targetRule.note.ifBlank { targetRule.name },
+                tags = "固定账单",
+                createdAt = System.currentTimeMillis()
+            )
+            val txId = insertTransactionInOpenTx(db, txRecord)
+
+            val updateCv = ContentValues().apply {
+                put(COL_REC_LAST_EXEC_YM, yearMonth)
+            }
+            db.update(TABLE_RECURRING, updateCv, "$COL_REC_ID = ?", arrayOf(ruleId.toString()))
+
+            db.setTransactionSuccessful()
+            refreshAll()
+            return txId
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun recurringToContentValues(
+        rule: RecurringTransaction,
+        includeLastExecuted: Boolean,
+        includeCreatedAt: Boolean
+    ): ContentValues {
+        return ContentValues().apply {
+            put(COL_REC_NAME, rule.name)
+            put(COL_REC_TYPE, rule.type.name)
+            put(COL_REC_AMOUNT, rule.amountCents)
+            put(COL_REC_CAT_ID, rule.categoryId)
+            put(COL_REC_SRC_ACC_ID, rule.sourceAccountId)
+            if (rule.targetAccountId != null) {
+                put(COL_REC_TGT_ACC_ID, rule.targetAccountId)
+            } else {
+                putNull(COL_REC_TGT_ACC_ID)
+            }
+            put(COL_REC_DAY, rule.dayOfMonth.coerceIn(1, 31))
+            put(COL_REC_HOUR, rule.hourOfDay.coerceIn(0, 23))
+            put(COL_REC_MINUTE, rule.minute.coerceIn(0, 59))
+            put(COL_REC_ENABLED, if (rule.isEnabled) 1 else 0)
+            put(COL_REC_START_YM, rule.startYearMonth)
+            if (includeLastExecuted) {
+                if (rule.lastExecutedYearMonth != null) {
+                    put(COL_REC_LAST_EXEC_YM, rule.lastExecutedYearMonth)
+                } else {
+                    putNull(COL_REC_LAST_EXEC_YM)
+                }
+            }
+            put(COL_REC_NOTE, rule.note)
+            if (includeCreatedAt) {
+                put(COL_REC_CREATED_AT, rule.createdAt)
+            }
+        }
+    }
+
     // --- Cursors ---
 
     private fun cursorToAccount(cursor: Cursor): AccountItem {
@@ -751,6 +922,31 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             sourceAccountId = srcAccId,
             note = cursor.getString(cursor.getColumnIndexOrThrow(COL_REPAY_NOTE)),
             createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REPAY_CREATED_AT))
+        )
+    }
+
+    private fun cursorToRecurring(cursor: Cursor): RecurringTransaction {
+        val tgtIdx = cursor.getColumnIndexOrThrow(COL_REC_TGT_ACC_ID)
+        val targetAccId = if (cursor.isNull(tgtIdx)) null else cursor.getLong(tgtIdx)
+        val lastExecIdx = cursor.getColumnIndexOrThrow(COL_REC_LAST_EXEC_YM)
+        val lastExecYm = if (cursor.isNull(lastExecIdx)) null else cursor.getString(lastExecIdx)
+
+        return RecurringTransaction(
+            id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REC_ID)),
+            name = cursor.getString(cursor.getColumnIndexOrThrow(COL_REC_NAME)),
+            type = TransactionType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow(COL_REC_TYPE))),
+            amountCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REC_AMOUNT)),
+            categoryId = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REC_CAT_ID)),
+            sourceAccountId = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REC_SRC_ACC_ID)),
+            targetAccountId = targetAccId,
+            dayOfMonth = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_DAY)),
+            hourOfDay = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_HOUR)),
+            minute = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_MINUTE)),
+            isEnabled = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_ENABLED)) == 1,
+            startYearMonth = cursor.getString(cursor.getColumnIndexOrThrow(COL_REC_START_YM)),
+            lastExecutedYearMonth = lastExecYm,
+            note = cursor.getString(cursor.getColumnIndexOrThrow(COL_REC_NOTE)),
+            createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REC_CREATED_AT))
         )
     }
 
@@ -855,6 +1051,30 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
             root.put("debts", debtsArr)
 
+            // Export Recurring Transactions
+            val recurringArr = JSONArray()
+            for (rule in queryRecurringTransactions()) {
+                val obj = JSONObject().apply {
+                    put("id", rule.id)
+                    put("name", rule.name)
+                    put("type", rule.type.name)
+                    put("amountCents", rule.amountCents)
+                    put("categoryId", rule.categoryId)
+                    put("sourceAccountId", rule.sourceAccountId)
+                    if (rule.targetAccountId != null) put("targetAccountId", rule.targetAccountId)
+                    put("dayOfMonth", rule.dayOfMonth)
+                    put("hourOfDay", rule.hourOfDay)
+                    put("minute", rule.minute)
+                    put("isEnabled", rule.isEnabled)
+                    put("startYearMonth", rule.startYearMonth)
+                    if (rule.lastExecutedYearMonth != null) put("lastExecutedYearMonth", rule.lastExecutedYearMonth)
+                    put("note", rule.note)
+                    put("createdAt", rule.createdAt)
+                }
+                recurringArr.put(obj)
+            }
+            root.put("recurringTransactions", recurringArr)
+
             destinationFile.writeText(root.toString(2))
             Result.success(txList.size)
         } catch (e: Exception) {
@@ -897,6 +1117,38 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 importedCount++
             }
 
+            val recurringArr = root.optJSONArray("recurringTransactions")
+            if (recurringArr != null) {
+                for (i in 0 until recurringArr.length()) {
+                    val obj = recurringArr.getJSONObject(i)
+                    val rule = RecurringTransaction(
+                        name = obj.getString("name"),
+                        type = TransactionType.valueOf(obj.getString("type")),
+                        amountCents = obj.getLong("amountCents"),
+                        categoryId = obj.getLong("categoryId"),
+                        sourceAccountId = obj.getLong("sourceAccountId"),
+                        targetAccountId = if (obj.has("targetAccountId") && !obj.isNull("targetAccountId")) {
+                            obj.getLong("targetAccountId")
+                        } else null,
+                        dayOfMonth = obj.getInt("dayOfMonth").coerceIn(1, 31),
+                        hourOfDay = obj.optInt("hourOfDay", 9).coerceIn(0, 23),
+                        minute = obj.optInt("minute", 0).coerceIn(0, 59),
+                        isEnabled = obj.optBoolean("isEnabled", true),
+                        startYearMonth = obj.getString("startYearMonth"),
+                        lastExecutedYearMonth = if (obj.has("lastExecutedYearMonth") && !obj.isNull("lastExecutedYearMonth")) {
+                            obj.getString("lastExecutedYearMonth")
+                        } else null,
+                        note = obj.optString("note", ""),
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    )
+                    db.insert(
+                        TABLE_RECURRING,
+                        null,
+                        recurringToContentValues(rule, includeLastExecuted = true, includeCreatedAt = true)
+                    )
+                }
+            }
+
             db.setTransactionSuccessful()
             refreshAll()
             Result.success(importedCount)
@@ -909,7 +1161,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "lumina_ledger.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 5
 
         // Accounts
         const val TABLE_ACCOUNTS = "accounts"
@@ -971,5 +1223,23 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         const val COL_REPAY_SRC_ACC_ID = "source_account_id"
         const val COL_REPAY_NOTE = "note"
         const val COL_REPAY_CREATED_AT = "created_at"
+
+        // Recurring Transactions
+        const val TABLE_RECURRING = "recurring_transactions"
+        const val COL_REC_ID = "id"
+        const val COL_REC_NAME = "name"
+        const val COL_REC_TYPE = "type"
+        const val COL_REC_AMOUNT = "amount_cents"
+        const val COL_REC_CAT_ID = "category_id"
+        const val COL_REC_SRC_ACC_ID = "source_account_id"
+        const val COL_REC_TGT_ACC_ID = "target_account_id"
+        const val COL_REC_DAY = "day_of_month"
+        const val COL_REC_HOUR = "hour_of_day"
+        const val COL_REC_MINUTE = "minute"
+        const val COL_REC_ENABLED = "is_enabled"
+        const val COL_REC_START_YM = "start_year_month"
+        const val COL_REC_LAST_EXEC_YM = "last_executed_year_month"
+        const val COL_REC_NOTE = "note"
+        const val COL_REC_CREATED_AT = "created_at"
     }
 }
