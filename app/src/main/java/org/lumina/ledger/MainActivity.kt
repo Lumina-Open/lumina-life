@@ -56,6 +56,7 @@ import kotlinx.coroutines.launch
 import org.lumina.ledger.core.recurring.RecurringTransactionScheduler
 import org.lumina.ledger.ui.screens.accounts.AccountsScreen
 import org.lumina.ledger.ui.screens.analytics.AnalyticsScreen
+import org.lumina.ledger.ui.screens.categories.CategoryManagerScreen
 import org.lumina.ledger.ui.screens.entry.QuickEntryBottomSheet
 import org.lumina.ledger.ui.screens.ledger.LedgerScreen
 import org.lumina.ledger.ui.screens.mortgage.MortgageCalculatorScreen
@@ -188,6 +189,10 @@ private fun MainLedgerScaffold(
     var editingTransaction by remember { mutableStateOf<org.lumina.ledger.model.TransactionRecord?>(null) }
     var showMortgageScreen by remember { mutableStateOf(false) }
     var showRecurringScreen by remember { mutableStateOf(false) }
+    var recurringDraft by remember { mutableStateOf<org.lumina.ledger.model.RecurringTransaction?>(null) }
+    var openRecurringEditorDirectly by remember { mutableStateOf(false) }
+    var showCategoryManagerScreen by remember { mutableStateOf(false) }
+    var categoryManagerInitialType by remember { mutableStateOf(org.lumina.ledger.model.TransactionType.EXPENSE) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
 
@@ -200,13 +205,28 @@ private fun MainLedgerScaffold(
         return
     }
 
+    if (showCategoryManagerScreen) {
+        CategoryManagerScreen(
+            repository = repository,
+            initialType = categoryManagerInitialType,
+            onBack = { showCategoryManagerScreen = false }
+        )
+        return
+    }
+
     if (showRecurringScreen) {
         RecurringTransactionsScreen(
             repository = repository,
             database = app.database,
             currencySymbol = currencySymbol,
             isMasked = isMasked,
-            onBack = { showRecurringScreen = false }
+            initialDraft = recurringDraft,
+            openEditorInitially = openRecurringEditorDirectly,
+            onBack = {
+                showRecurringScreen = false
+                recurringDraft = null
+                openRecurringEditorDirectly = false
+            }
         )
         return
     }
@@ -309,7 +329,11 @@ private fun MainLedgerScaffold(
                     preferences = preferences,
                     repository = repository,
                     onOpenMortgageCalculator = { showMortgageScreen = true },
-                    onOpenRecurringTransactions = { showRecurringScreen = true }
+                    onOpenRecurringTransactions = { showRecurringScreen = true },
+                    onOpenCategoryManager = {
+                        categoryManagerInitialType = org.lumina.ledger.model.TransactionType.EXPENSE
+                        showCategoryManagerScreen = true
+                    }
                 )
             }
         }
@@ -336,6 +360,27 @@ private fun MainLedgerScaffold(
             },
             onDeleteTransaction = { id ->
                 repository.deleteTransaction(id)
+            },
+            onOpenRecurring = { draft ->
+                recurringDraft = draft
+                openRecurringEditorDirectly = draft != null
+                scope.launch { sheetState.hide() }.invokeOnCompletion {
+                    showQuickEntry = false
+                    editingTransaction = null
+                    showRecurringScreen = true
+                }
+            },
+            onOpenCategoryManager = { txType ->
+                categoryManagerInitialType = if (txType == org.lumina.ledger.model.TransactionType.INCOME) {
+                    org.lumina.ledger.model.TransactionType.INCOME
+                } else {
+                    org.lumina.ledger.model.TransactionType.EXPENSE
+                }
+                scope.launch { sheetState.hide() }.invokeOnCompletion {
+                    showQuickEntry = false
+                    editingTransaction = null
+                    showCategoryManagerScreen = true
+                }
             }
         )
     }

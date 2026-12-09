@@ -1,42 +1,42 @@
 package org.lumina.ledger.core.recurring
 
+import org.lumina.ledger.model.RecurringFrequency
 import org.lumina.ledger.model.RecurringTransaction
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.ZoneId
 
 /**
- * Pure date/time calculator for monthly recurring transactions.
- * All methods operate deterministically on [LocalDateTime] and [YearMonth].
+ * Pure date/time calculator for recurring transactions supporting daily, monthly,
+ * and yearly frequencies with inclusive start/end date bounds.
  */
 object RecurringScheduleCalculator {
 
-    private const val DEFAULT_MAX_CATCH_UP_MONTHS = 60
+    private const val DEFAULT_MAX_CATCH_UP_COUNT = 366
 
     data class PendingExecution(
-        val yearMonth: YearMonth,
+        val occurrenceDate: LocalDate,
         val scheduledDateTime: LocalDateTime
     )
 
     /**
      * Clamps [dayOfMonth] into the valid day range of [yearMonth] (1..lengthOfMonth),
-     * automatically adapting days 29-31 for shorter months such as February or April.
+     * adapting days 29-31 for shorter months and leap years.
      */
     fun resolveDayInMonth(yearMonth: YearMonth, dayOfMonth: Int): Int {
         return dayOfMonth.coerceIn(1, yearMonth.lengthOfMonth())
     }
 
     /**
-     * Computes the exact scheduled [LocalDateTime] for [yearMonth] with clamped day and time.
+     * Computes the exact scheduled [LocalDateTime] for [date] at [hourOfDay]:[minute].
      */
     fun scheduledDateTime(
-        yearMonth: YearMonth,
-        dayOfMonth: Int,
+        date: LocalDate,
         hourOfDay: Int,
         minute: Int
     ): LocalDateTime {
-        val day = resolveDayInMonth(yearMonth, dayOfMonth)
-        return yearMonth.atDay(day).atTime(
+        return date.atTime(
             hourOfDay.coerceIn(0, 23),
             minute.coerceIn(0, 59),
             0,
@@ -45,92 +45,87 @@ object RecurringScheduleCalculator {
     }
 
     /**
-     * Returns true if the scheduled date/time in [now]'s month has already arrived or passed.
-     */
-    fun isCurrentMonthAlreadyPassed(
-        dayOfMonth: Int,
-        hourOfDay: Int,
-        minute: Int,
-        now: LocalDateTime
-    ): Boolean {
-        val currentYm = YearMonth.from(now)
-        val currentScheduled = scheduledDateTime(currentYm, dayOfMonth, hourOfDay, minute)
-        return !currentScheduled.isAfter(now)
-    }
-
-    /**
-     * Determines the starting [YearMonth] when creating a new rule.
-     * If the scheduled time in the current month has already passed and [includeCurrentMonthIfPassed]
-     * is false, starts from next month to avoid unexpected immediate backfill.
-     */
-    fun calculateInitialStartYearMonth(
-        dayOfMonth: Int,
-        hourOfDay: Int,
-        minute: Int,
-        now: LocalDateTime,
-        includeCurrentMonthIfPassed: Boolean
-    ): YearMonth {
-        val currentYm = YearMonth.from(now)
-        return if (isCurrentMonthAlreadyPassed(dayOfMonth, hourOfDay, minute, now) && !includeCurrentMonthIfPassed) {
-            currentYm.plusMonths(1)
-        } else {
-            currentYm
-        }
-    }
-
-    /**
-     * Returns all unexecuted monthly occurrences for [rule] that are due on or before [now],
-     * ordered chronologically.
+     * Returns all unexecuted occurrences for [rule] that fall within [startDate, endDate]
+     * and are due on or before [now], ordered chronologically.
      */
     fun calculatePendingExecutions(
         rule: RecurringTransaction,
         now: LocalDateTime,
-        maxCatchUpMonths: Int = DEFAULT_MAX_CATCH_UP_MONTHS
+        maxCatchUpCount: Int = DEFAULT_MAX_CATCH_UP_COUNT
     ): List<PendingExecution> {
-        if (!rule.isEnabled || maxCatchUpMonths <= 0) return emptyList()
+        if (!rule.isEnabled || maxCatchUpCount <= 0) return emptyList()
 
-        var candidateYm = resolveFirstCandidateYearMonth(rule) ?: return emptyList()
+        val start = safeParseDate(rule.startDate) ?: return emptyList()
+        val end = rule.endDate?.takeIf { it.isNotBlank() }?.let { safeParseDate(it) }
+        if (end != null && end.isBefore(start)) return emptyList()
+
+        val lastExecuted = rule.lastExecutedDate?.takeIf { it.isNotBlank() }?.let { safeParseDate(it) }
+        val minDate = if (lastExecuted != null) {
+            maxDate(start, lastExecuted.plusDays(1))
+        } else {
+            start
+        }
+
         val pending = mutableListOf<PendingExecution>()
+        var candidateDate = firstOccurrenceOnOrAfter(rule, minDate)
 
-        for (i in 0 until maxCatchUpMonths) {
-            val scheduledDt = scheduledDateTime(candidateYm, rule.dayOfMonth, rule.hourOfDay, rule.minute)
-            if (scheduledDt.isAfter(now)) {
-                break
-            }
-            pending.add(PendingExecution(yearMonth = candidateYm, scheduledDateTime = scheduledDt))
-            candidateYm = candidateYm.plusMonths(1)
+        for (i in 0 until maxCatchUpCount) {
+            if (end != null && candidateDate.isAfter(end)) break
+            val scheduledDt = scheduledDateTime(candidateDate, rule.hourOfDay, rule.minute)
+            if (scheduledDt.isAfter(now)) break
+            pending.add(PendingExecution(occurrenceDate = candidateDate, scheduledDateTime = scheduledDt))
+            candidateDate = nextOccurrenceAfter(rule, candidateDate)
         }
 
         return pending
     }
 
     /**
-     * Returns the next future scheduled [LocalDateTime] strictly after [now], or null if disabled.
+     * Returns the next future scheduled [LocalDateTime] strictly after [now] and within
+     * [startDate, endDate], or null if disabled or ended.
      */
     fun calculateNextTriggerDateTime(
         rule: RecurringTransaction,
-        now: LocalDateTime,
-        maxSearchMonths: Int = DEFAULT_MAX_CATCH_UP_MONTHS + 1
+        now: LocalDateTime
     ): LocalDateTime? {
         if (!rule.isEnabled) return null
 
-        var candidateYm = resolveFirstCandidateYearMonth(rule) ?: YearMonth.from(now)
-        for (i in 0 until maxSearchMonths) {
-            val scheduledDt = scheduledDateTime(candidateYm, rule.dayOfMonth, rule.hourOfDay, rule.minute)
+        val start = safeParseDate(rule.startDate) ?: return null
+        val end = rule.endDate?.takeIf { it.isNotBlank() }?.let { safeParseDate(it) }
+        if (end != null && end.isBefore(start)) return null
+
+        val lastExecuted = rule.lastExecutedDate?.takeIf { it.isNotBlank() }?.let { safeParseDate(it) }
+        val baseMin = if (lastExecuted != null) {
+            maxDate(start, lastExecuted.plusDays(1))
+        } else {
+            start
+        }
+
+        // Jump directly near 'now' to avoid scanning thousands of historical days
+        val searchFloor = maxDate(baseMin, now.toLocalDate())
+        var candidateDate = firstOccurrenceOnOrAfter(rule, searchFloor)
+
+        for (i in 0 until 4) {
+            if (end != null && candidateDate.isAfter(end)) return null
+            val scheduledDt = scheduledDateTime(candidateDate, rule.hourOfDay, rule.minute)
             if (scheduledDt.isAfter(now)) {
                 return scheduledDt
             }
-            candidateYm = candidateYm.plusMonths(1)
+            candidateDate = nextOccurrenceAfter(rule, candidateDate)
         }
+        return null
+    }
 
-        // Fallback if candidateYm was far in the past beyond maxSearchMonths
-        val currentYm = YearMonth.from(now)
-        val thisMonthDt = scheduledDateTime(currentYm, rule.dayOfMonth, rule.hourOfDay, rule.minute)
-        return if (thisMonthDt.isAfter(now)) {
-            thisMonthDt
-        } else {
-            scheduledDateTime(currentYm.plusMonths(1), rule.dayOfMonth, rule.hourOfDay, rule.minute)
-        }
+    /**
+     * Returns true if [rule] has an explicit end date and no remaining pending or future triggers.
+     */
+    fun isEnded(rule: RecurringTransaction, now: LocalDateTime): Boolean {
+        val end = rule.endDate?.takeIf { it.isNotBlank() }?.let { safeParseDate(it) } ?: return false
+        val start = safeParseDate(rule.startDate) ?: return false
+        if (end.isBefore(start)) return true
+        val checkRule = rule.copy(isEnabled = true)
+        return calculateNextTriggerDateTime(checkRule, now) == null &&
+            calculatePendingExecutions(checkRule, now, maxCatchUpCount = 1).isEmpty()
     }
 
     fun toEpochMillis(
@@ -140,19 +135,57 @@ object RecurringScheduleCalculator {
         return dateTime.atZone(zoneId).toInstant().toEpochMilli()
     }
 
-    private fun resolveFirstCandidateYearMonth(rule: RecurringTransaction): YearMonth? {
-        val lastExecuted = rule.lastExecutedYearMonth?.takeIf { it.isNotBlank() }?.let { safeParseYearMonth(it) }
-        if (lastExecuted != null) {
-            return lastExecuted.plusMonths(1)
-        }
-        return safeParseYearMonth(rule.startYearMonth)
-    }
-
-    private fun safeParseYearMonth(value: String): YearMonth? {
+    fun safeParseDate(value: String): LocalDate? {
         return try {
-            YearMonth.parse(value.trim())
+            LocalDate.parse(value.trim())
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun firstOccurrenceOnOrAfter(rule: RecurringTransaction, minDate: LocalDate): LocalDate {
+        return when (rule.frequency) {
+            RecurringFrequency.DAILY -> minDate
+            RecurringFrequency.MONTHLY -> {
+                var ym = YearMonth.from(minDate)
+                var candidate = ym.atDay(resolveDayInMonth(ym, rule.dayOfMonth))
+                if (candidate.isBefore(minDate)) {
+                    ym = ym.plusMonths(1)
+                    candidate = ym.atDay(resolveDayInMonth(ym, rule.dayOfMonth))
+                }
+                candidate
+            }
+            RecurringFrequency.YEARLY -> {
+                val month = rule.monthOfYear.coerceIn(1, 12)
+                var year = minDate.year
+                var ym = YearMonth.of(year, month)
+                var candidate = ym.atDay(resolveDayInMonth(ym, rule.dayOfMonth))
+                if (candidate.isBefore(minDate)) {
+                    year += 1
+                    ym = YearMonth.of(year, month)
+                    candidate = ym.atDay(resolveDayInMonth(ym, rule.dayOfMonth))
+                }
+                candidate
+            }
+        }
+    }
+
+    private fun nextOccurrenceAfter(rule: RecurringTransaction, current: LocalDate): LocalDate {
+        return when (rule.frequency) {
+            RecurringFrequency.DAILY -> current.plusDays(1)
+            RecurringFrequency.MONTHLY -> {
+                val nextYm = YearMonth.from(current).plusMonths(1)
+                nextYm.atDay(resolveDayInMonth(nextYm, rule.dayOfMonth))
+            }
+            RecurringFrequency.YEARLY -> {
+                val month = rule.monthOfYear.coerceIn(1, 12)
+                val nextYm = YearMonth.of(current.year + 1, month)
+                nextYm.atDay(resolveDayInMonth(nextYm, rule.dayOfMonth))
+            }
+        }
+    }
+
+    private fun maxDate(a: LocalDate, b: LocalDate): LocalDate {
+        return if (a.isAfter(b)) a else b
     }
 }

@@ -17,6 +17,7 @@ import org.lumina.ledger.model.MonthlySummary
 import org.lumina.ledger.model.RecurringTransaction
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
+import org.lumina.ledger.model.formatCategoryDisplayName
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -106,28 +107,75 @@ class LedgerRepository(private val database: LedgerDatabase) {
 
             var totalExpense = 0L
             var totalIncome = 0L
-            val catExpenseMap = mutableMapOf<Long, Long>()
-            val catCountMap = mutableMapOf<Long, Int>()
+            val catItemMap = catList.associateBy { it.id }
+
+            // Aggregate expenses by Level-1 primary category and keep child breakdowns per primary
+            val primaryExpenseMap = mutableMapOf<Long, Long>()
+            val primaryCountMap = mutableMapOf<Long, Int>()
+            val childExpenseByPrimary = mutableMapOf<Long, MutableMap<Long, Long>>()
+            val childCountByPrimary = mutableMapOf<Long, MutableMap<Long, Int>>()
 
             for (tx in filtered) {
                 if (tx.type == TransactionType.EXPENSE) {
                     totalExpense += tx.amountCents
-                    catExpenseMap[tx.categoryId] = (catExpenseMap[tx.categoryId] ?: 0L) + tx.amountCents
-                    catCountMap[tx.categoryId] = (catCountMap[tx.categoryId] ?: 0) + 1
+                    val rawCat = catItemMap[tx.categoryId] ?: continue
+                    val primaryCat = rawCat.parentId?.let { catItemMap[it] } ?: rawCat
+                    val primaryId = primaryCat.id
+
+                    primaryExpenseMap[primaryId] = (primaryExpenseMap[primaryId] ?: 0L) + tx.amountCents
+                    primaryCountMap[primaryId] = (primaryCountMap[primaryId] ?: 0) + 1
+
+                    val childExpMap = childExpenseByPrimary.getOrPut(primaryId) { mutableMapOf() }
+                    val childCntMap = childCountByPrimary.getOrPut(primaryId) { mutableMapOf() }
+                    childExpMap[rawCat.id] = (childExpMap[rawCat.id] ?: 0L) + tx.amountCents
+                    childCntMap[rawCat.id] = (childCntMap[rawCat.id] ?: 0) + 1
                 } else if (tx.type == TransactionType.INCOME) {
                     totalIncome += tx.amountCents
                 }
             }
 
-            val catItemMap = catList.associateBy { it.id }
-            val breakdowns = catExpenseMap.mapNotNull { (catId, sumCents) ->
-                val cat = catItemMap[catId] ?: return@mapNotNull null
-                val pct = if (totalExpense > 0) sumCents.toFloat() / totalExpense else 0f
+            val subPalette = listOf(
+                "#38BDF8", "#F59E0B", "#10B981", "#EC4899", "#8B5CF6",
+                "#F97316", "#06B6D4", "#EF4444", "#14B8A6", "#6366F1"
+            )
+
+            val breakdowns = primaryExpenseMap.mapNotNull { (primaryId, primarySumCents) ->
+                val primaryCat = catItemMap[primaryId] ?: return@mapNotNull null
+                val pct = if (totalExpense > 0) primarySumCents.toFloat() / totalExpense else 0f
+
+                val childExpMap = childExpenseByPrimary[primaryId].orEmpty()
+                val childCntMap = childCountByPrimary[primaryId].orEmpty()
+                val hasSubcategoryExpenses = childExpMap.keys.any { it != primaryId }
+
+                val subBreakdowns = if (hasSubcategoryExpenses) {
+                    childExpMap.entries
+                        .sortedByDescending { it.value }
+                        .mapIndexedNotNull { idx, (childId, childSumCents) ->
+                            val rawChild = catItemMap[childId] ?: return@mapIndexedNotNull null
+                            val subDisplayName = if (childId == primaryId) {
+                                "${primaryCat.name} (未细分)"
+                            } else {
+                                rawChild.name
+                            }
+                            val subColor = subPalette[idx % subPalette.size]
+                            val subPct = if (primarySumCents > 0) childSumCents.toFloat() / primarySumCents else 0f
+                            CategoryBreakdown(
+                                category = rawChild.copy(name = subDisplayName, colorHex = subColor),
+                                totalCents = childSumCents,
+                                percentage = subPct,
+                                transactionCount = childCntMap[childId] ?: 0
+                            )
+                        }
+                } else {
+                    emptyList()
+                }
+
                 CategoryBreakdown(
-                    category = cat,
-                    totalCents = sumCents,
+                    category = primaryCat,
+                    totalCents = primarySumCents,
                     percentage = pct,
-                    transactionCount = catCountMap[catId] ?: 0
+                    transactionCount = primaryCountMap[primaryId] ?: 0,
+                    subBreakdowns = subBreakdowns
                 )
             }.sortedByDescending { it.totalCents }
 
@@ -223,8 +271,22 @@ class LedgerRepository(private val database: LedgerDatabase) {
         database.updateAccount(id, name, type, colorHex, isExcluded)
     }
 
-    fun addCategory(name: String, type: TransactionType, iconName: String, colorHex: String): Long {
-        return database.insertCategory(name, type, iconName, colorHex)
+    fun addCategory(
+        name: String,
+        type: TransactionType,
+        iconName: String,
+        colorHex: String,
+        parentId: Long? = null
+    ): Long {
+        return database.insertCategory(name, type, iconName, colorHex, parentId)
+    }
+
+    fun updateCategory(category: CategoryItem) {
+        database.updateCategory(category)
+    }
+
+    fun deleteCategory(categoryId: Long) {
+        database.deleteCategory(categoryId)
     }
 
     fun addRecurringTransaction(rule: RecurringTransaction): Long {
@@ -256,7 +318,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
             targetAccountId = rule.targetAccountId,
             timestamp = System.currentTimeMillis(),
             note = rule.note.ifBlank { rule.name },
-            tags = "固定账单"
+            tags = rule.tags.ifBlank { "周期账" }
         )
         return database.insertTransaction(record)
     }

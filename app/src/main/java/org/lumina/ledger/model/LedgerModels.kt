@@ -34,8 +34,19 @@ data class CategoryItem(
     val iconName: String,
     val colorHex: String,
     val sortOrder: Int = 0,
-    val isDefault: Boolean = false
+    val isDefault: Boolean = false,
+    val parentId: Long? = null
 )
+
+fun formatCategoryDisplayName(
+    category: CategoryItem?,
+    categoriesMap: Map<Long, CategoryItem>,
+    fallback: String = "未分类"
+): String {
+    if (category == null) return fallback
+    val parent = category.parentId?.let { categoriesMap[it] }
+    return if (parent != null) "${parent.name} · ${category.name}" else category.name
+}
 
 data class AccountItem(
     val id: Long = 0,
@@ -60,7 +71,8 @@ data class CategoryBreakdown(
     val category: CategoryItem,
     val totalCents: Long,
     val percentage: Float, // 0.0 to 1.0
-    val transactionCount: Int
+    val transactionCount: Int,
+    val subBreakdowns: List<CategoryBreakdown> = emptyList()
 )
 
 data class MonthlySummary(
@@ -79,6 +91,12 @@ data class BudgetStatus(
     val isOverBudget: Boolean
 )
 
+enum class RecurringFrequency {
+    DAILY,
+    MONTHLY,
+    YEARLY
+}
+
 data class RecurringTransaction(
     val id: Long = 0,
     val name: String,
@@ -87,12 +105,16 @@ data class RecurringTransaction(
     val categoryId: Long,
     val sourceAccountId: Long,
     val targetAccountId: Long? = null,
-    val dayOfMonth: Int,                        // 1..31
-    val hourOfDay: Int = 9,                     // 0..23
-    val minute: Int = 0,                        // 0..59
+    val frequency: RecurringFrequency = RecurringFrequency.MONTHLY,
+    val monthOfYear: Int = 1,                  // 1..12, used when frequency == YEARLY
+    val dayOfMonth: Int = 1,                   // 1..31, used when frequency == MONTHLY or YEARLY
+    val hourOfDay: Int = 9,                    // 0..23
+    val minute: Int = 0,                       // 0..59
     val isEnabled: Boolean = true,
-    val startYearMonth: String,                 // "YYYY-MM"
-    val lastExecutedYearMonth: String? = null,  // "YYYY-MM"
+    val startDate: String,                     // "YYYY-MM-DD"
+    val endDate: String? = null,               // "YYYY-MM-DD", null means never ends
+    val lastExecutedDate: String? = null,      // "YYYY-MM-DD"
+    val tags: String = "周期账",
     val note: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )

@@ -39,9 +39,9 @@ object RecurringTransactionScheduler {
                     val pendingList = RecurringScheduleCalculator.calculatePendingExecutions(rule, now)
                     for (pending in pendingList) {
                         val scheduledMillis = RecurringScheduleCalculator.toEpochMillis(pending.scheduledDateTime)
-                        val insertedId = database.executeRecurringForMonth(
+                        val insertedId = database.executeRecurringForDate(
                             ruleId = rule.id,
-                            yearMonth = pending.yearMonth.toString(),
+                            occurrenceDate = pending.occurrenceDate.toString(),
                             scheduledTimestamp = scheduledMillis
                         )
                         if (insertedId != null) {

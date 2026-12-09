@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.Fingerprint
@@ -74,6 +75,7 @@ fun SettingsScreen(
     repository: LedgerRepository,
     onOpenMortgageCalculator: () -> Unit = {},
     onOpenRecurringTransactions: () -> Unit = {},
+    onOpenCategoryManager: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -87,6 +89,9 @@ fun SettingsScreen(
     val quickEntryOnLaunch by preferences.quickEntryOnLaunchFlow.collectAsState()
     val recurringRules by repository.recurringTransactions.collectAsState()
     val activeRecurringCount = remember(recurringRules) { recurringRules.count { it.isEnabled } }
+    val allCategories by repository.categories.collectAsState()
+    val primaryCatCount = remember(allCategories) { allCategories.count { it.parentId == null } }
+    val subCatCount = remember(allCategories) { allCategories.count { it.parentId != null } }
 
     val (appVersionName, appVersionCode) = remember(context) {
         try {
@@ -160,13 +165,19 @@ fun SettingsScreen(
             )
             SettingsClickItem(
                 icon = Icons.Default.EventRepeat,
-                title = "每月固定账单",
+                title = "周期账",
                 subtitle = if (activeRecurringCount > 0) {
-                    "已启用 $activeRecurringCount 项，到点自动录入账单"
+                    "已启用 $activeRecurringCount 项，支持按日/月/年自动入账"
                 } else {
-                    "未设置 (房租、工资、订阅等每月自动记账)"
+                    "未设置 (按日/月/年自动记账，支持设置起止日期)"
                 },
                 onClick = onOpenRecurringTransactions
+            )
+            SettingsClickItem(
+                icon = Icons.Default.Category,
+                title = "账目分类管理",
+                subtitle = "一级分类 $primaryCatCount 个 · 二级分类 $subCatCount 个 (支持自定义)",
+                onClick = onOpenCategoryManager
             )
         }
 

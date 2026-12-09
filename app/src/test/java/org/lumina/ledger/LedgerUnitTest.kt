@@ -7,10 +7,13 @@ import org.junit.Test
 import org.lumina.ledger.model.AccountItem
 import org.lumina.ledger.model.AccountType
 import org.lumina.ledger.model.BudgetStatus
+import org.lumina.ledger.model.CategoryBreakdown
+import org.lumina.ledger.model.CategoryItem
 import org.lumina.ledger.model.DebtItem
 import org.lumina.ledger.model.DebtType
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
+import org.lumina.ledger.model.formatCategoryDisplayName
 import org.lumina.ledger.ui.components.evaluateExpression
 import org.lumina.ledger.ui.components.parseAmountCents
 
@@ -174,5 +177,51 @@ class LedgerUnitTest {
         val updatedAmount = 50000L
         account2Balance -= updatedAmount
         assertEquals(150000L, account2Balance)
+    }
+
+    @Test
+    fun testTwoLevelCategoryDisplayFormatting() {
+        val parent = CategoryItem(
+            id = 1L,
+            name = "餐饮美食",
+            type = TransactionType.EXPENSE,
+            iconName = "restaurant",
+            colorHex = "#F59E0B",
+            parentId = null
+        )
+        val child = CategoryItem(
+            id = 10L,
+            name = "咖啡奶茶",
+            type = TransactionType.EXPENSE,
+            iconName = "local_cafe",
+            colorHex = "#F59E0B",
+            parentId = 1L
+        )
+        val map = mapOf(1L to parent, 10L to child)
+
+        assertEquals("餐饮美食", formatCategoryDisplayName(parent, map))
+        assertEquals("餐饮美食 · 咖啡奶茶", formatCategoryDisplayName(child, map))
+        assertEquals("未分类", formatCategoryDisplayName(null, map))
+    }
+
+    @Test
+    fun testLevelOneBreakdownWithSubcategoryDrillDown() {
+        val food = CategoryItem(1L, "餐饮美食", TransactionType.EXPENSE, "restaurant", "#F59E0B", parentId = null)
+        val breakfast = CategoryItem(11L, "早餐", TransactionType.EXPENSE, "bakery_dining", "#F59E0B", parentId = 1L)
+        val coffee = CategoryItem(12L, "咖啡奶茶", TransactionType.EXPENSE, "local_cafe", "#F59E0B", parentId = 1L)
+
+        val sub1 = CategoryBreakdown(coffee, totalCents = 3000L, percentage = 0.6f, transactionCount = 1)
+        val sub2 = CategoryBreakdown(breakfast, totalCents = 2000L, percentage = 0.4f, transactionCount = 1)
+        val level1 = CategoryBreakdown(
+            category = food,
+            totalCents = 5000L,
+            percentage = 1.0f,
+            transactionCount = 2,
+            subBreakdowns = listOf(sub1, sub2)
+        )
+
+        assertEquals(2, level1.subBreakdowns.size)
+        assertEquals(5000L, level1.subBreakdowns.sumOf { it.totalCents })
+        assertEquals(1.0f, level1.subBreakdowns.sumOf { it.percentage.toDouble() }.toFloat(), 0.001f)
     }
 }

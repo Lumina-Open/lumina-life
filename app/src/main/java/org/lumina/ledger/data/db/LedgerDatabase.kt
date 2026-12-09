@@ -21,9 +21,11 @@ import org.lumina.ledger.model.CategoryItem
 import org.lumina.ledger.model.DebtItem
 import org.lumina.ledger.model.DebtRepaymentRecord
 import org.lumina.ledger.model.DebtType
+import org.lumina.ledger.model.RecurringFrequency
 import org.lumina.ledger.model.RecurringTransaction
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
+import org.lumina.ledger.model.formatCategoryDisplayName
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -91,7 +93,8 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 $COL_CAT_ICON TEXT NOT NULL,
                 $COL_CAT_COLOR TEXT NOT NULL,
                 $COL_CAT_SORT INTEGER NOT NULL DEFAULT 0,
-                $COL_CAT_DEFAULT INTEGER NOT NULL DEFAULT 1
+                $COL_CAT_DEFAULT INTEGER NOT NULL DEFAULT 1,
+                $COL_CAT_PARENT_ID INTEGER DEFAULT NULL
             );
             """.trimIndent()
         )
@@ -176,12 +179,18 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 $COL_REC_CAT_ID INTEGER NOT NULL,
                 $COL_REC_SRC_ACC_ID INTEGER NOT NULL,
                 $COL_REC_TGT_ACC_ID INTEGER,
-                $COL_REC_DAY INTEGER NOT NULL,
+                $COL_REC_FREQUENCY TEXT NOT NULL DEFAULT 'MONTHLY',
+                $COL_REC_MONTH INTEGER NOT NULL DEFAULT 1,
+                $COL_REC_DAY INTEGER NOT NULL DEFAULT 1,
                 $COL_REC_HOUR INTEGER NOT NULL DEFAULT 9,
                 $COL_REC_MINUTE INTEGER NOT NULL DEFAULT 0,
                 $COL_REC_ENABLED INTEGER NOT NULL DEFAULT 1,
-                $COL_REC_START_YM TEXT NOT NULL,
+                $COL_REC_START_DATE TEXT NOT NULL DEFAULT '',
+                $COL_REC_END_DATE TEXT,
+                $COL_REC_LAST_EXEC_DATE TEXT,
+                $COL_REC_START_YM TEXT NOT NULL DEFAULT '',
                 $COL_REC_LAST_EXEC_YM TEXT,
+                $COL_REC_TAGS TEXT NOT NULL DEFAULT '周期账',
                 $COL_REC_NOTE TEXT NOT NULL DEFAULT '',
                 $COL_REC_CREATED_AT INTEGER NOT NULL
             );
@@ -190,9 +199,74 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_rec_enabled ON $TABLE_RECURRING ($COL_REC_ENABLED);")
     }
 
+    private fun migrateRecurringTableToV6(db: SQLiteDatabase) {
+        createRecurringTable(db)
+        val existingColumns = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info($TABLE_RECURRING)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) {
+                    existingColumns.add(cursor.getString(nameIdx))
+                }
+            }
+        }
+
+        if (COL_REC_FREQUENCY !in existingColumns) {
+            db.execSQL("ALTER TABLE $TABLE_RECURRING ADD COLUMN $COL_REC_FREQUENCY TEXT NOT NULL DEFAULT 'MONTHLY'")
+        }
+        if (COL_REC_MONTH !in existingColumns) {
+            db.execSQL("ALTER TABLE $TABLE_RECURRING ADD COLUMN $COL_REC_MONTH INTEGER NOT NULL DEFAULT 1")
+        }
+        if (COL_REC_START_DATE !in existingColumns) {
+            db.execSQL("ALTER TABLE $TABLE_RECURRING ADD COLUMN $COL_REC_START_DATE TEXT NOT NULL DEFAULT ''")
+        }
+        if (COL_REC_END_DATE !in existingColumns) {
+            db.execSQL("ALTER TABLE $TABLE_RECURRING ADD COLUMN $COL_REC_END_DATE TEXT")
+        }
+        if (COL_REC_LAST_EXEC_DATE !in existingColumns) {
+            db.execSQL("ALTER TABLE $TABLE_RECURRING ADD COLUMN $COL_REC_LAST_EXEC_DATE TEXT")
+        }
+        if (COL_REC_TAGS !in existingColumns) {
+            db.execSQL("ALTER TABLE $TABLE_RECURRING ADD COLUMN $COL_REC_TAGS TEXT NOT NULL DEFAULT '周期账'")
+        }
+
+        if (COL_REC_START_YM in existingColumns) {
+            db.execSQL(
+                "UPDATE $TABLE_RECURRING SET $COL_REC_START_DATE = $COL_REC_START_YM || '-01' " +
+                    "WHERE ($COL_REC_START_DATE IS NULL OR $COL_REC_START_DATE = '') AND $COL_REC_START_YM != ''"
+            )
+        }
+        if (COL_REC_LAST_EXEC_YM in existingColumns) {
+            db.execSQL(
+                "UPDATE $TABLE_RECURRING SET $COL_REC_LAST_EXEC_DATE = $COL_REC_LAST_EXEC_YM || '-' || " +
+                    "CASE WHEN MIN($COL_REC_DAY, 28) < 10 THEN '0' || MIN($COL_REC_DAY, 28) ELSE '' || MIN($COL_REC_DAY, 28) END " +
+                    "WHERE $COL_REC_LAST_EXEC_DATE IS NULL AND $COL_REC_LAST_EXEC_YM IS NOT NULL AND $COL_REC_LAST_EXEC_YM != ''"
+            )
+        }
+    }
+
+    private fun migrateCategoriesTableToV7(db: SQLiteDatabase) {
+        val existingColumns = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info($TABLE_CATEGORIES)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) {
+                    existingColumns.add(cursor.getString(nameIdx))
+                }
+            }
+        }
+        if (COL_CAT_PARENT_ID !in existingColumns) {
+            db.execSQL("ALTER TABLE $TABLE_CATEGORIES ADD COLUMN $COL_CAT_PARENT_ID INTEGER DEFAULT NULL")
+        }
+        seedDefaultSubcategoriesIfMissing(db)
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 5) {
-            createRecurringTable(db)
+        if (oldVersion < 6) {
+            migrateRecurringTableToV6(db)
+        }
+        if (oldVersion < 7) {
+            migrateCategoriesTableToV7(db)
         }
     }
 
@@ -231,21 +305,15 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             Triple("交通出行", "directions_car", "#3B82F6"),
             Triple("休闲娱乐", "sports_esports", "#8B5CF6"),
             Triple("住房物业", "home", "#6366F1"),
+            Triple("通讯网络", "phone_android", "#0EA5E9"),
+            Triple("人情社交", "card_giftcard", "#F97316"),
             Triple("房贷/负债还款", "account_balance", "#E11D48"),
             Triple("医疗保健", "local_hospital", "#EF4444"),
             Triple("学习进修", "school", "#14B8A6"),
             Triple("其他支出", "more_horiz", "#64748B")
         )
         expenseCats.forEachIndexed { index, (name, icon, color) ->
-            val cv = ContentValues().apply {
-                put(COL_CAT_NAME, name)
-                put(COL_CAT_TYPE, TransactionType.EXPENSE.name)
-                put(COL_CAT_ICON, icon)
-                put(COL_CAT_COLOR, color)
-                put(COL_CAT_SORT, index)
-                put(COL_CAT_DEFAULT, 1)
-            }
-            db.insert(TABLE_CATEGORIES, null, cv)
+            insertDefaultCategoryRow(db, name, TransactionType.EXPENSE, icon, color, index, null)
         }
 
         val incomeCats = listOf(
@@ -256,16 +324,200 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             Triple("其他收入", "add_circle", "#64748B")
         )
         incomeCats.forEachIndexed { index, (name, icon, color) ->
-            val cv = ContentValues().apply {
-                put(COL_CAT_NAME, name)
-                put(COL_CAT_TYPE, TransactionType.INCOME.name)
-                put(COL_CAT_ICON, icon)
-                put(COL_CAT_COLOR, color)
-                put(COL_CAT_SORT, index)
-                put(COL_CAT_DEFAULT, 1)
-            }
-            db.insert(TABLE_CATEGORIES, null, cv)
+            insertDefaultCategoryRow(db, name, TransactionType.INCOME, icon, color, index, null)
         }
+
+        seedDefaultSubcategoriesIfMissing(db)
+    }
+
+    private fun seedDefaultSubcategoriesIfMissing(db: SQLiteDatabase) {
+        var hasSubcategories = false
+        db.rawQuery(
+            "SELECT 1 FROM $TABLE_CATEGORIES WHERE $COL_CAT_PARENT_ID IS NOT NULL LIMIT 1",
+            null
+        ).use { c ->
+            hasSubcategories = c.moveToFirst()
+        }
+        if (hasSubcategories) return
+
+        // Ensure extra iCost primary categories exist on upgraded databases too
+        ensurePrimaryCategory(db, "通讯网络", TransactionType.EXPENSE, "phone_android", "#0EA5E9", 10)
+        ensurePrimaryCategory(db, "人情社交", TransactionType.EXPENSE, "card_giftcard", "#F97316", 11)
+
+        val expenseSubs = mapOf(
+            "餐饮美食" to listOf(
+                "早餐" to "bakery_dining",
+                "午餐" to "restaurant",
+                "晚餐" to "restaurant",
+                "夜宵" to "fastfood",
+                "咖啡奶茶" to "local_cafe",
+                "零食饮品" to "fastfood",
+                "聚餐请客" to "restaurant"
+            ),
+            "日用买菜" to listOf(
+                "日用品" to "shopping_cart",
+                "生鲜果蔬" to "shopping_cart",
+                "纸品洗护" to "shopping_cart",
+                "家居百货" to "home"
+            ),
+            "购物消费" to listOf(
+                "服饰鞋包" to "checkroom",
+                "数码家电" to "devices",
+                "美妆护肤" to "face",
+                "宠物用品" to "pets",
+                "网购消费" to "shopping_bag"
+            ),
+            "交通出行" to listOf(
+                "公交地铁" to "subway",
+                "打车出行" to "local_taxi",
+                "加油充电" to "local_gas_station",
+                "停车高速" to "directions_car",
+                "高铁机票" to "flight"
+            ),
+            "休闲娱乐" to listOf(
+                "电影演出" to "movie",
+                "游戏充值" to "sports_esports",
+                "会员订阅" to "devices",
+                "运动健身" to "fitness_center",
+                "旅游度假" to "flight"
+            ),
+            "住房物业" to listOf(
+                "房租" to "home",
+                "电费" to "bolt",
+                "水费" to "water_drop",
+                "物业燃气" to "home"
+            ),
+            "通讯网络" to listOf(
+                "手机话费" to "phone_android",
+                "宽带网络" to "wifi",
+                "云服务" to "devices"
+            ),
+            "人情社交" to listOf(
+                "红包礼金" to "card_giftcard",
+                "礼物赠送" to "redeem",
+                "孝敬长辈" to "card_giftcard"
+            ),
+            "房贷/负债还款" to listOf(
+                "房贷月供" to "account_balance",
+                "车贷月供" to "directions_car",
+                "信用卡还款" to "payment",
+                "分期还款" to "credit_card"
+            ),
+            "医疗保健" to listOf(
+                "门诊买药" to "local_hospital",
+                "体检保健" to "local_hospital",
+                "商业保险" to "savings"
+            ),
+            "学习进修" to listOf(
+                "书籍资料" to "school",
+                "课程培训" to "school",
+                "考试认证" to "school"
+            ),
+            "其他支出" to listOf(
+                "育儿支出" to "child_care",
+                "公益捐赠" to "redeem",
+                "其他杂项" to "more_horiz"
+            )
+        )
+
+        val incomeSubs = mapOf(
+            "工资薪酬" to listOf(
+                "基本工资" to "account_balance_wallet",
+                "绩效奖金" to "account_balance_wallet",
+                "加班补贴" to "payments",
+                "年终奖" to "card_giftcard"
+            ),
+            "奖金津贴" to listOf(
+                "报销返款" to "payments",
+                "节日补贴" to "card_giftcard",
+                "红包收入" to "redeem"
+            ),
+            "理财收益" to listOf(
+                "基金股票" to "trending_up",
+                "银行利息" to "savings",
+                "分红收益" to "trending_up"
+            ),
+            "兼职副业" to listOf(
+                "副业收入" to "work",
+                "闲置转让" to "shopping_bag"
+            ),
+            "其他收入" to listOf(
+                "退款退税" to "add_circle",
+                "意外所得" to "add_circle"
+            )
+        )
+
+        insertSubcategoriesForType(db, TransactionType.EXPENSE, expenseSubs)
+        insertSubcategoriesForType(db, TransactionType.INCOME, incomeSubs)
+    }
+
+    private fun ensurePrimaryCategory(
+        db: SQLiteDatabase,
+        name: String,
+        type: TransactionType,
+        icon: String,
+        color: String,
+        sortOrder: Int
+    ) {
+        var exists = false
+        db.rawQuery(
+            "SELECT $COL_CAT_ID FROM $TABLE_CATEGORIES WHERE $COL_CAT_NAME = ? AND $COL_CAT_TYPE = ? AND $COL_CAT_PARENT_ID IS NULL LIMIT 1",
+            arrayOf(name, type.name)
+        ).use { c ->
+            exists = c.moveToFirst()
+        }
+        if (!exists) {
+            insertDefaultCategoryRow(db, name, type, icon, color, sortOrder, null)
+        }
+    }
+
+    private fun insertSubcategoriesForType(
+        db: SQLiteDatabase,
+        type: TransactionType,
+        mapping: Map<String, List<Pair<String, String>>>
+    ) {
+        for ((parentName, subs) in mapping) {
+            var parentId: Long? = null
+            var parentColor = "#64748B"
+            db.rawQuery(
+                "SELECT $COL_CAT_ID, $COL_CAT_COLOR FROM $TABLE_CATEGORIES WHERE $COL_CAT_NAME = ? AND $COL_CAT_TYPE = ? AND $COL_CAT_PARENT_ID IS NULL LIMIT 1",
+                arrayOf(parentName, type.name)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    parentId = c.getLong(0)
+                    parentColor = c.getString(1)
+                }
+            }
+            val resolvedParentId = parentId ?: continue
+            subs.forEachIndexed { idx, (subName, subIcon) ->
+                insertDefaultCategoryRow(db, subName, type, subIcon, parentColor, idx, resolvedParentId)
+            }
+        }
+    }
+
+    private fun insertDefaultCategoryRow(
+        db: SQLiteDatabase,
+        name: String,
+        type: TransactionType,
+        icon: String,
+        color: String,
+        sortOrder: Int,
+        parentId: Long?
+    ) {
+        val cv = ContentValues().apply {
+            put(COL_CAT_NAME, name)
+            put(COL_CAT_TYPE, type.name)
+            put(COL_CAT_ICON, icon)
+            put(COL_CAT_COLOR, color)
+            put(COL_CAT_SORT, sortOrder)
+            put(COL_CAT_DEFAULT, 1)
+            if (parentId != null) {
+                put(COL_CAT_PARENT_ID, parentId)
+            } else {
+                putNull(COL_CAT_PARENT_ID)
+            }
+        }
+        db.insert(TABLE_CATEGORIES, null, cv)
     }
 
     fun refreshAll() {
@@ -707,18 +959,114 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         refreshAll()
     }
 
-    fun insertCategory(name: String, type: TransactionType, iconName: String, colorHex: String): Long {
+    fun insertCategory(
+        name: String,
+        type: TransactionType,
+        iconName: String,
+        colorHex: String,
+        parentId: Long? = null
+    ): Long {
         val db = writableDatabase
         val cv = ContentValues().apply {
             put(COL_CAT_NAME, name)
             put(COL_CAT_TYPE, type.name)
             put(COL_CAT_ICON, iconName)
             put(COL_CAT_COLOR, colorHex)
+            put(COL_CAT_SORT, 100)
             put(COL_CAT_DEFAULT, 0)
+            if (parentId != null) {
+                put(COL_CAT_PARENT_ID, parentId)
+            } else {
+                putNull(COL_CAT_PARENT_ID)
+            }
         }
         val id = db.insert(TABLE_CATEGORIES, null, cv)
         refreshAll()
         return id
+    }
+
+    fun updateCategory(category: CategoryItem) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put(COL_CAT_NAME, category.name)
+            put(COL_CAT_TYPE, category.type.name)
+            put(COL_CAT_ICON, category.iconName)
+            put(COL_CAT_COLOR, category.colorHex)
+            put(COL_CAT_SORT, category.sortOrder)
+            if (category.parentId != null) {
+                put(COL_CAT_PARENT_ID, category.parentId)
+            } else {
+                putNull(COL_CAT_PARENT_ID)
+            }
+        }
+        db.update(TABLE_CATEGORIES, cv, "$COL_CAT_ID = ?", arrayOf(category.id.toString()))
+        refreshAll()
+    }
+
+    /**
+     * Deletes a category (and its subcategories if primary), safely reassigning any
+     * existing transactions or recurring rules to its parent or a fallback category.
+     */
+    fun deleteCategory(categoryId: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var target: CategoryItem? = null
+            db.rawQuery(
+                "SELECT * FROM $TABLE_CATEGORIES WHERE $COL_CAT_ID = ? LIMIT 1",
+                arrayOf(categoryId.toString())
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    target = cursorToCategory(c)
+                }
+            }
+            val item = target ?: return
+
+            val childIds = mutableListOf<Long>()
+            db.rawQuery(
+                "SELECT $COL_CAT_ID FROM $TABLE_CATEGORIES WHERE $COL_CAT_PARENT_ID = ?",
+                arrayOf(categoryId.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    childIds.add(c.getLong(0))
+                }
+            }
+            val idsToRemove = listOf(categoryId) + childIds
+
+            var fallbackId = item.parentId
+            if (fallbackId == null) {
+                db.rawQuery(
+                    "SELECT $COL_CAT_ID FROM $TABLE_CATEGORIES WHERE $COL_CAT_TYPE = ? AND $COL_CAT_PARENT_ID IS NULL AND $COL_CAT_ID != ? ORDER BY $COL_CAT_SORT DESC, $COL_CAT_ID DESC LIMIT 1",
+                    arrayOf(item.type.name, categoryId.toString())
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        fallbackId = c.getLong(0)
+                    }
+                }
+            }
+
+            if (fallbackId != null) {
+                for (removeId in idsToRemove) {
+                    db.execSQL(
+                        "UPDATE $TABLE_TRANSACTIONS SET $COL_TX_CAT_ID = ? WHERE $COL_TX_CAT_ID = ?",
+                        arrayOf(fallbackId!!, removeId)
+                    )
+                    db.execSQL(
+                        "UPDATE $TABLE_RECURRING SET $COL_REC_CAT_ID = ? WHERE $COL_REC_CAT_ID = ?",
+                        arrayOf(fallbackId!!, removeId)
+                    )
+                }
+            }
+
+            for (removeId in idsToRemove) {
+                db.delete(TABLE_CATEGORIES, "$COL_CAT_ID = ?", arrayOf(removeId.toString()))
+            }
+
+            db.setTransactionSuccessful()
+            refreshAll()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     // --- Recurring Transactions CRUD & Idempotent Execution ---
@@ -754,13 +1102,13 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     /**
-     * Atomically and idempotently records a monthly recurring bill for [yearMonth].
+     * Atomically and idempotently records a recurring occurrence for [occurrenceDate] ("YYYY-MM-DD").
      * Returns the inserted transaction ID, or null if the rule is missing, disabled,
-     * or already executed for [yearMonth] or later.
+     * past its end date, or already executed on or after [occurrenceDate].
      */
-    fun executeRecurringForMonth(
+    fun executeRecurringForDate(
         ruleId: Long,
-        yearMonth: String,
+        occurrenceDate: String,
         scheduledTimestamp: Long
     ): Long? {
         val db = writableDatabase
@@ -778,7 +1126,10 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
             val targetRule = rule ?: return null
             if (!targetRule.isEnabled) return null
-            if (targetRule.lastExecutedYearMonth != null && targetRule.lastExecutedYearMonth >= yearMonth) {
+            if (targetRule.endDate != null && targetRule.endDate.isNotBlank() && occurrenceDate > targetRule.endDate) {
+                return null
+            }
+            if (targetRule.lastExecutedDate != null && targetRule.lastExecutedDate >= occurrenceDate) {
                 return null
             }
 
@@ -790,13 +1141,14 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 targetAccountId = targetRule.targetAccountId,
                 timestamp = scheduledTimestamp,
                 note = targetRule.note.ifBlank { targetRule.name },
-                tags = "固定账单",
+                tags = targetRule.tags.ifBlank { "周期账" },
                 createdAt = System.currentTimeMillis()
             )
             val txId = insertTransactionInOpenTx(db, txRecord)
 
             val updateCv = ContentValues().apply {
-                put(COL_REC_LAST_EXEC_YM, yearMonth)
+                put(COL_REC_LAST_EXEC_DATE, occurrenceDate)
+                put(COL_REC_LAST_EXEC_YM, occurrenceDate.take(7))
             }
             db.update(TABLE_RECURRING, updateCv, "$COL_REC_ID = ?", arrayOf(ruleId.toString()))
 
@@ -824,18 +1176,29 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             } else {
                 putNull(COL_REC_TGT_ACC_ID)
             }
+            put(COL_REC_FREQUENCY, rule.frequency.name)
+            put(COL_REC_MONTH, rule.monthOfYear.coerceIn(1, 12))
             put(COL_REC_DAY, rule.dayOfMonth.coerceIn(1, 31))
             put(COL_REC_HOUR, rule.hourOfDay.coerceIn(0, 23))
             put(COL_REC_MINUTE, rule.minute.coerceIn(0, 59))
             put(COL_REC_ENABLED, if (rule.isEnabled) 1 else 0)
-            put(COL_REC_START_YM, rule.startYearMonth)
+            put(COL_REC_START_DATE, rule.startDate)
+            if (rule.endDate != null && rule.endDate.isNotBlank()) {
+                put(COL_REC_END_DATE, rule.endDate)
+            } else {
+                putNull(COL_REC_END_DATE)
+            }
+            put(COL_REC_START_YM, rule.startDate.take(7))
             if (includeLastExecuted) {
-                if (rule.lastExecutedYearMonth != null) {
-                    put(COL_REC_LAST_EXEC_YM, rule.lastExecutedYearMonth)
+                if (rule.lastExecutedDate != null && rule.lastExecutedDate.isNotBlank()) {
+                    put(COL_REC_LAST_EXEC_DATE, rule.lastExecutedDate)
+                    put(COL_REC_LAST_EXEC_YM, rule.lastExecutedDate.take(7))
                 } else {
+                    putNull(COL_REC_LAST_EXEC_DATE)
                     putNull(COL_REC_LAST_EXEC_YM)
                 }
             }
+            put(COL_REC_TAGS, rule.tags)
             put(COL_REC_NOTE, rule.note)
             if (includeCreatedAt) {
                 put(COL_REC_CREATED_AT, rule.createdAt)
@@ -858,6 +1221,11 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     private fun cursorToCategory(cursor: Cursor): CategoryItem {
+        val parentIdx = cursor.getColumnIndex(COL_CAT_PARENT_ID)
+        val parentId = if (parentIdx >= 0 && !cursor.isNull(parentIdx)) {
+            cursor.getLong(parentIdx)
+        } else null
+
         return CategoryItem(
             id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_CAT_ID)),
             name = cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_NAME)),
@@ -865,7 +1233,8 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             iconName = cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_ICON)),
             colorHex = cursor.getString(cursor.getColumnIndexOrThrow(COL_CAT_COLOR)),
             sortOrder = cursor.getInt(cursor.getColumnIndexOrThrow(COL_CAT_SORT)),
-            isDefault = cursor.getInt(cursor.getColumnIndexOrThrow(COL_CAT_DEFAULT)) == 1
+            isDefault = cursor.getInt(cursor.getColumnIndexOrThrow(COL_CAT_DEFAULT)) == 1,
+            parentId = parentId
         )
     }
 
@@ -928,8 +1297,26 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     private fun cursorToRecurring(cursor: Cursor): RecurringTransaction {
         val tgtIdx = cursor.getColumnIndexOrThrow(COL_REC_TGT_ACC_ID)
         val targetAccId = if (cursor.isNull(tgtIdx)) null else cursor.getLong(tgtIdx)
-        val lastExecIdx = cursor.getColumnIndexOrThrow(COL_REC_LAST_EXEC_YM)
-        val lastExecYm = if (cursor.isNull(lastExecIdx)) null else cursor.getString(lastExecIdx)
+
+        val freqStr = cursor.getString(cursor.getColumnIndexOrThrow(COL_REC_FREQUENCY))
+        val frequency = try {
+            RecurringFrequency.valueOf(freqStr)
+        } catch (_: Exception) {
+            RecurringFrequency.MONTHLY
+        }
+
+        val endIdx = cursor.getColumnIndexOrThrow(COL_REC_END_DATE)
+        val endDate = if (cursor.isNull(endIdx)) null else cursor.getString(endIdx)?.takeIf { it.isNotBlank() }
+
+        val lastExecIdx = cursor.getColumnIndexOrThrow(COL_REC_LAST_EXEC_DATE)
+        val lastExecDate = if (cursor.isNull(lastExecIdx)) null else cursor.getString(lastExecIdx)?.takeIf { it.isNotBlank() }
+
+        val rawStartDate = cursor.getString(cursor.getColumnIndexOrThrow(COL_REC_START_DATE))
+        val startYmFallback = cursor.getColumnIndex(COL_REC_START_YM).let { idx ->
+            if (idx >= 0 && !cursor.isNull(idx)) cursor.getString(idx) else ""
+        }
+        val resolvedStartDate = rawStartDate.takeIf { it.isNotBlank() }
+            ?: if (startYmFallback.isNotBlank()) "$startYmFallback-01" else java.time.LocalDate.now().toString()
 
         return RecurringTransaction(
             id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REC_ID)),
@@ -939,12 +1326,16 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             categoryId = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REC_CAT_ID)),
             sourceAccountId = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REC_SRC_ACC_ID)),
             targetAccountId = targetAccId,
-            dayOfMonth = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_DAY)),
-            hourOfDay = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_HOUR)),
-            minute = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_MINUTE)),
+            frequency = frequency,
+            monthOfYear = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_MONTH)).coerceIn(1, 12),
+            dayOfMonth = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_DAY)).coerceIn(1, 31),
+            hourOfDay = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_HOUR)).coerceIn(0, 23),
+            minute = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_MINUTE)).coerceIn(0, 59),
             isEnabled = cursor.getInt(cursor.getColumnIndexOrThrow(COL_REC_ENABLED)) == 1,
-            startYearMonth = cursor.getString(cursor.getColumnIndexOrThrow(COL_REC_START_YM)),
-            lastExecutedYearMonth = lastExecYm,
+            startDate = resolvedStartDate,
+            endDate = endDate,
+            lastExecutedDate = lastExecDate,
+            tags = cursor.getString(cursor.getColumnIndexOrThrow(COL_REC_TAGS)),
             note = cursor.getString(cursor.getColumnIndexOrThrow(COL_REC_NOTE)),
             createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(COL_REC_CREATED_AT))
         )
@@ -962,7 +1353,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             destinationFile.bufferedWriter().use { writer ->
                 writer.write("ID,Type,Amount(Cents),Amount(Formatted),Category,SourceAccount,TargetAccount,Timestamp,DateTime,Note,Tags\n")
                 for (tx in transactions) {
-                    val catName = categoriesMap[tx.categoryId]?.name ?: "Uncategorized"
+                    val catName = formatCategoryDisplayName(categoriesMap[tx.categoryId], categoriesMap, "Uncategorized")
                     val srcAcc = accountsMap[tx.sourceAccountId]?.name ?: "Unknown"
                     val tgtAcc = tx.targetAccountId?.let { accountsMap[it]?.name } ?: ""
                     val formattedAmt = String.format(Locale.US, "%.2f", tx.amountCents / 100.0)
@@ -1005,6 +1396,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     put("colorHex", cat.colorHex)
                     put("sortOrder", cat.sortOrder)
                     put("isDefault", cat.isDefault)
+                    if (cat.parentId != null) put("parentId", cat.parentId)
                 }
                 catsArr.put(obj)
             }
@@ -1062,12 +1454,16 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     put("categoryId", rule.categoryId)
                     put("sourceAccountId", rule.sourceAccountId)
                     if (rule.targetAccountId != null) put("targetAccountId", rule.targetAccountId)
+                    put("frequency", rule.frequency.name)
+                    put("monthOfYear", rule.monthOfYear)
                     put("dayOfMonth", rule.dayOfMonth)
                     put("hourOfDay", rule.hourOfDay)
                     put("minute", rule.minute)
                     put("isEnabled", rule.isEnabled)
-                    put("startYearMonth", rule.startYearMonth)
-                    if (rule.lastExecutedYearMonth != null) put("lastExecutedYearMonth", rule.lastExecutedYearMonth)
+                    put("startDate", rule.startDate)
+                    if (rule.endDate != null) put("endDate", rule.endDate)
+                    if (rule.lastExecutedDate != null) put("lastExecutedDate", rule.lastExecutedDate)
+                    put("tags", rule.tags)
                     put("note", rule.note)
                     put("createdAt", rule.createdAt)
                 }
@@ -1121,6 +1517,29 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (recurringArr != null) {
                 for (i in 0 until recurringArr.length()) {
                     val obj = recurringArr.getJSONObject(i)
+                    val dayOfMonth = obj.optInt("dayOfMonth", 1).coerceIn(1, 31)
+                    val startDate = if (obj.has("startDate") && !obj.isNull("startDate")) {
+                        obj.getString("startDate")
+                    } else {
+                        val ym = obj.optString("startYearMonth", "")
+                        if (ym.isNotBlank()) "$ym-01" else java.time.LocalDate.now().toString()
+                    }
+                    val endDate = if (obj.has("endDate") && !obj.isNull("endDate")) {
+                        obj.getString("endDate").takeIf { it.isNotBlank() }
+                    } else null
+                    val lastExecutedDate = if (obj.has("lastExecutedDate") && !obj.isNull("lastExecutedDate")) {
+                        obj.getString("lastExecutedDate").takeIf { it.isNotBlank() }
+                    } else {
+                        val ym = if (obj.has("lastExecutedYearMonth") && !obj.isNull("lastExecutedYearMonth")) {
+                            obj.getString("lastExecutedYearMonth")
+                        } else ""
+                        if (ym.isNotBlank()) String.format(Locale.US, "%s-%02d", ym, dayOfMonth.coerceAtMost(28)) else null
+                    }
+                    val freq = try {
+                        RecurringFrequency.valueOf(obj.optString("frequency", RecurringFrequency.MONTHLY.name))
+                    } catch (_: Exception) {
+                        RecurringFrequency.MONTHLY
+                    }
                     val rule = RecurringTransaction(
                         name = obj.getString("name"),
                         type = TransactionType.valueOf(obj.getString("type")),
@@ -1130,14 +1549,16 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                         targetAccountId = if (obj.has("targetAccountId") && !obj.isNull("targetAccountId")) {
                             obj.getLong("targetAccountId")
                         } else null,
-                        dayOfMonth = obj.getInt("dayOfMonth").coerceIn(1, 31),
+                        frequency = freq,
+                        monthOfYear = obj.optInt("monthOfYear", 1).coerceIn(1, 12),
+                        dayOfMonth = dayOfMonth,
                         hourOfDay = obj.optInt("hourOfDay", 9).coerceIn(0, 23),
                         minute = obj.optInt("minute", 0).coerceIn(0, 59),
                         isEnabled = obj.optBoolean("isEnabled", true),
-                        startYearMonth = obj.getString("startYearMonth"),
-                        lastExecutedYearMonth = if (obj.has("lastExecutedYearMonth") && !obj.isNull("lastExecutedYearMonth")) {
-                            obj.getString("lastExecutedYearMonth")
-                        } else null,
+                        startDate = startDate,
+                        endDate = endDate,
+                        lastExecutedDate = lastExecutedDate,
+                        tags = obj.optString("tags", "周期账"),
                         note = obj.optString("note", ""),
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                     )
@@ -1161,7 +1582,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "lumina_ledger.db"
-        const val DB_VERSION = 5
+        const val DB_VERSION = 7
 
         // Accounts
         const val TABLE_ACCOUNTS = "accounts"
@@ -1182,6 +1603,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         const val COL_CAT_COLOR = "color_hex"
         const val COL_CAT_SORT = "sort_order"
         const val COL_CAT_DEFAULT = "is_default"
+        const val COL_CAT_PARENT_ID = "parent_id"
 
         // Transactions
         const val TABLE_TRANSACTIONS = "transactions"
@@ -1233,12 +1655,18 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         const val COL_REC_CAT_ID = "category_id"
         const val COL_REC_SRC_ACC_ID = "source_account_id"
         const val COL_REC_TGT_ACC_ID = "target_account_id"
+        const val COL_REC_FREQUENCY = "frequency"
+        const val COL_REC_MONTH = "month_of_year"
         const val COL_REC_DAY = "day_of_month"
         const val COL_REC_HOUR = "hour_of_day"
         const val COL_REC_MINUTE = "minute"
         const val COL_REC_ENABLED = "is_enabled"
+        const val COL_REC_START_DATE = "start_date"
+        const val COL_REC_END_DATE = "end_date"
+        const val COL_REC_LAST_EXEC_DATE = "last_executed_date"
         const val COL_REC_START_YM = "start_year_month"
         const val COL_REC_LAST_EXEC_YM = "last_executed_year_month"
+        const val COL_REC_TAGS = "tags"
         const val COL_REC_NOTE = "note"
         const val COL_REC_CREATED_AT = "created_at"
     }

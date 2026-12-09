@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EventRepeat
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.BottomSheetDefaults
@@ -68,6 +70,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.lumina.ledger.model.AccountItem
 import org.lumina.ledger.model.CategoryItem
+import org.lumina.ledger.model.RecurringFrequency
+import org.lumina.ledger.model.RecurringTransaction
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import org.lumina.ledger.ui.components.NumericKeypad
@@ -79,6 +83,8 @@ import org.lumina.ledger.ui.theme.LuminaExpense
 import org.lumina.ledger.ui.theme.LuminaIncome
 import org.lumina.ledger.ui.theme.LuminaTransfer
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -94,7 +100,9 @@ fun QuickEntryBottomSheet(
     onDismiss: () -> Unit,
     onSaveTransaction: (TransactionRecord) -> Unit,
     onUpdateTransaction: ((TransactionRecord) -> Unit)? = null,
-    onDeleteTransaction: ((Long) -> Unit)? = null
+    onDeleteTransaction: ((Long) -> Unit)? = null,
+    onOpenRecurring: ((RecurringTransaction?) -> Unit)? = null,
+    onOpenCategoryManager: ((TransactionType) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isEditing = editingTransaction != null
@@ -116,14 +124,37 @@ fun QuickEntryBottomSheet(
     var tags by remember { mutableStateOf(editingTransaction?.tags ?: "") }
     var selectedTimestamp by remember { mutableLongStateOf(editingTransaction?.timestamp ?: System.currentTimeMillis()) }
 
-    val filteredCategories = categories.filter { it.type == currentType }
+    val filteredCategories = remember(categories, currentType) {
+        categories.filter { it.type == currentType }
+    }
+    val primaryCategories = remember(filteredCategories) {
+        filteredCategories.filter { it.parentId == null }
+    }
+    val subcategoriesByParent = remember(filteredCategories) {
+        filteredCategories.filter { it.parentId != null }.groupBy { it.parentId!! }
+    }
+
+    var selectedPrimaryCategoryId by remember(currentType, primaryCategories) {
+        val initialPrimaryId = if (editingTransaction != null && editingTransaction.type == currentType) {
+            val existingCat = filteredCategories.find { it.id == editingTransaction.categoryId }
+            existingCat?.parentId ?: existingCat?.id ?: primaryCategories.firstOrNull()?.id ?: 0L
+        } else {
+            primaryCategories.firstOrNull()?.id ?: 0L
+        }
+        mutableLongStateOf(initialPrimaryId)
+    }
+
     var selectedCategoryId by remember(currentType, filteredCategories) {
         val initialId = if (editingTransaction != null && editingTransaction.type == currentType) {
             editingTransaction.categoryId
         } else {
-            filteredCategories.firstOrNull()?.id ?: 0L
+            primaryCategories.firstOrNull()?.id ?: 0L
         }
         mutableLongStateOf(initialId)
+    }
+
+    val currentSubcategories = remember(subcategoriesByParent, selectedPrimaryCategoryId) {
+        subcategoriesByParent[selectedPrimaryCategoryId].orEmpty()
     }
 
     var selectedSourceAccountId by remember(accounts) {
@@ -255,7 +286,7 @@ fun QuickEntryBottomSheet(
                 }
             }
 
-            // Category Grid (for Expense and Income)
+            // Category Grid (Primary + Subcategory Strip for Expense and Income)
             if (currentType != TransactionType.TRANSFER) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(5),
@@ -266,14 +297,17 @@ fun QuickEntryBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filteredCategories, key = { it.id }) { cat ->
-                        val isSelected = cat.id == selectedCategoryId
+                    items(primaryCategories, key = { it.id }) { cat ->
+                        val isSelected = cat.id == selectedPrimaryCategoryId
                         val catColor = parseColor(cat.colorHex)
 
                         Column(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { selectedCategoryId = cat.id }
+                                .clickable {
+                                    selectedPrimaryCategoryId = cat.id
+                                    selectedCategoryId = cat.id
+                                }
                                 .padding(vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
@@ -306,6 +340,85 @@ fun QuickEntryBottomSheet(
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                 color = if (isSelected) catColor else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (onOpenCategoryManager != null) {
+                        item(key = "manage_categories_btn") {
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onOpenCategoryManager(currentType) }
+                                    .padding(vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = "管理分类",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "管理",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Secondary Subcategory Strip (iCost-style)
+                AnimatedVisibility(visible = currentSubcategories.isNotEmpty() || onOpenCategoryManager != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        currentSubcategories.forEach { sub ->
+                            val isSubSelected = sub.id == selectedCategoryId
+                            val subColor = parseColor(sub.colorHex)
+                            FilterChip(
+                                selected = isSubSelected,
+                                onClick = {
+                                    selectedCategoryId = if (isSubSelected) selectedPrimaryCategoryId else sub.id
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = getCategoryIcon(sub.iconName),
+                                        contentDescription = null,
+                                        tint = if (isSubSelected) subColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                },
+                                label = { Text(sub.name, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = subColor.copy(alpha = 0.18f),
+                                    selectedLabelColor = subColor
+                                ),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                        }
+
+                        if (onOpenCategoryManager != null) {
+                            AssistChip(
+                                onClick = { onOpenCategoryManager(currentType) },
+                                label = { Text("+ 自定义", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) },
+                                shape = RoundedCornerShape(10.dp)
                             )
                         }
                     }
@@ -397,6 +510,50 @@ fun QuickEntryBottomSheet(
                     ),
                     shape = RoundedCornerShape(10.dp)
                 )
+
+                // Recurring Entry Chip (next to Today chip)
+                if (!isEditing && onOpenRecurring != null) {
+                    AssistChip(
+                        onClick = {
+                            val cents = parseAmountCents(inputExpression)
+                            val draft = if (cents > 0L || note.isNotBlank()) {
+                                val selectedDate = Instant.ofEpochMilli(selectedTimestamp)
+                                    .atZone(ZoneId.systemDefault())
+                                    .toLocalDate()
+                                RecurringTransaction(
+                                    id = 0L,
+                                    name = note.trim(),
+                                    type = currentType,
+                                    amountCents = cents,
+                                    categoryId = if (currentType == TransactionType.TRANSFER) 0L else selectedCategoryId,
+                                    sourceAccountId = selectedSourceAccountId,
+                                    targetAccountId = if (currentType == TransactionType.TRANSFER) selectedTargetAccountId else null,
+                                    frequency = RecurringFrequency.MONTHLY,
+                                    monthOfYear = selectedDate.monthValue,
+                                    dayOfMonth = selectedDate.dayOfMonth,
+                                    startDate = selectedDate.toString(),
+                                    tags = tags.trim().ifBlank { "周期账" },
+                                    note = note.trim()
+                                )
+                            } else {
+                                null
+                            }
+                            onOpenRecurring(draft)
+                        },
+                        label = { Text("周期账", fontSize = 12.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.EventRepeat,
+                                contentDescription = "周期账",
+                                modifier = Modifier.size(14.dp)
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
 
                 // Account Chip (in EXPENSE and INCOME)
                 if (currentType != TransactionType.TRANSFER) {

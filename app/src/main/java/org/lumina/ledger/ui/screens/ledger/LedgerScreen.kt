@@ -1,8 +1,20 @@
 package org.lumina.ledger.ui.screens.ledger
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,23 +60,31 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import org.lumina.ledger.model.AccountItem
 import org.lumina.ledger.model.CategoryItem
 import org.lumina.ledger.model.DailyGroup
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
+import org.lumina.ledger.model.formatCategoryDisplayName
 import org.lumina.ledger.ui.components.AmountText
 import org.lumina.ledger.ui.components.getCategoryIcon
 import org.lumina.ledger.ui.components.parseAmountCents
@@ -103,6 +123,7 @@ fun LedgerScreen(
         val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
         mutableStateOf(sdf.format(Date()))
     }
+    var monthSlideDirection by remember { mutableIntStateOf(1) }
 
     var selectedTxForDetail by remember { mutableStateOf<TransactionRecord?>(null) }
     var txToDelete by remember { mutableStateOf<TransactionRecord?>(null) }
@@ -112,8 +133,12 @@ fun LedgerScreen(
     val accountsMap = remember(accounts) { accounts.associateBy { it.id } }
 
     val detailSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val swipeThresholdPx = with(LocalDensity.current) { 56.dp.toPx() }
+    val maxTimelineDragPx = with(LocalDensity.current) { 88.dp.toPx() }
 
     fun shiftMonth(delta: Int) {
+        monthSlideDirection = if (delta >= 0) 1 else -1
         val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
         val cal = Calendar.getInstance()
         try {
@@ -145,27 +170,6 @@ fun LedgerScreen(
     val remainingBudgetCents = monthlyBudgetCents - monthExpenseCents
     val isOverBudget = monthlyBudgetCents > 0 && monthExpenseCents > monthlyBudgetCents
 
-    // Filter daily groups for Timeline view
-    val filteredDailyGroups = remember(dailyGroups, currentYearMonth, searchQuery, selectedFilterType) {
-        dailyGroups.filter { it.dateString.startsWith(currentYearMonth) }.mapNotNull { group ->
-            val matchingTx = group.transactions.filter { tx ->
-                val typeMatch = selectedFilterType == null || tx.type == selectedFilterType
-                val catName = categoriesMap[tx.categoryId]?.name ?: ""
-                val queryMatch = searchQuery.isBlank() ||
-                        tx.note.contains(searchQuery, ignoreCase = true) ||
-                        catName.contains(searchQuery, ignoreCase = true)
-                typeMatch && queryMatch
-            }
-            if (matchingTx.isNotEmpty()) {
-                group.copy(
-                    totalExpenseCents = matchingTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents },
-                    totalIncomeCents = matchingTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents },
-                    transactions = matchingTx
-                )
-            } else null
-        }
-    }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -195,11 +199,21 @@ fun LedgerScreen(
                         IconButton(onClick = { shiftMonth(-1) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Prev", modifier = Modifier.size(18.dp))
                         }
-                        Text(
-                            text = currentYearMonth,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        AnimatedContent(
+                            targetState = currentYearMonth,
+                            transitionSpec = {
+                                val dir = monthSlideDirection
+                                (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { dir * it / 2 } + fadeIn(tween(180))) togetherWith
+                                    (slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -dir * it / 2 } + fadeOut(tween(140)))
+                            },
+                            label = "MonthHeaderTransition"
+                        ) { targetMonth ->
+                            Text(
+                                text = targetMonth,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         IconButton(onClick = { shiftMonth(1) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next", modifier = Modifier.size(18.dp))
                         }
@@ -209,7 +223,7 @@ fun LedgerScreen(
                         IconButton(onClick = onOpenRecurringTransactions) {
                             Icon(
                                 imageVector = Icons.Default.EventRepeat,
-                                contentDescription = "每月固定账单",
+                                contentDescription = "周期账",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -420,69 +434,168 @@ fun LedgerScreen(
                 }
             }
 
-            // Stream Feed
-            if (filteredDailyGroups.isEmpty()) {
+            // Stream Feed with smooth horizontal month-swipe transition
+            AnimatedContent(
+                targetState = currentYearMonth,
+                transitionSpec = {
+                    val dir = monthSlideDirection
+                    (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { dir * it / 3 } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -dir * it / 3 } + fadeOut(tween(180)))
+                },
+                modifier = Modifier.weight(1f),
+                label = "TimelineMonthTransition"
+            ) { animatedMonth ->
+                val timelineDragOffset = remember(animatedMonth) { Animatable(0f) }
+                var timelineDragX by remember { mutableFloatStateOf(0f) }
+                val monthGroups = remember(dailyGroups, animatedMonth, searchQuery, selectedFilterType) {
+                    dailyGroups.filter { it.dateString.startsWith(animatedMonth) }.mapNotNull { group ->
+                        val matchingTx = group.transactions.filter { tx ->
+                            val typeMatch = selectedFilterType == null || tx.type == selectedFilterType
+                            val cat = categoriesMap[tx.categoryId]
+                            val catName = formatCategoryDisplayName(cat, categoriesMap, "")
+                            val queryMatch = searchQuery.isBlank() ||
+                                    tx.note.contains(searchQuery, ignoreCase = true) ||
+                                    catName.contains(searchQuery, ignoreCase = true)
+                            typeMatch && queryMatch
+                        }
+                        if (matchingTx.isNotEmpty()) {
+                            group.copy(
+                                totalExpenseCents = matchingTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents },
+                                totalIncomeCents = matchingTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents },
+                                transactions = matchingTx
+                            )
+                        } else null
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "本月暂无账目明细",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        TextButton(onClick = onQuickAdd) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("记下第一笔账")
+                        .graphicsLayer {
+                            translationX = timelineDragOffset.value
+                            alpha = 1f - (abs(timelineDragOffset.value) / (maxTimelineDragPx * 3f)).coerceIn(0f, 0.25f)
                         }
-                    }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .pointerInput(animatedMonth) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { timelineDragX = 0f },
+                                onDragCancel = {
+                                    timelineDragX = 0f
+                                    scope.launch {
+                                        timelineDragOffset.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                        )
+                                    }
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    timelineDragX += dragAmount
+                                    val damped = (timelineDragX * 0.45f).coerceIn(-maxTimelineDragPx, maxTimelineDragPx)
+                                    scope.launch { timelineDragOffset.snapTo(damped) }
+                                },
+                                onDragEnd = {
+                                    val delta = when {
+                                        timelineDragX <= -swipeThresholdPx -> 1
+                                        timelineDragX >= swipeThresholdPx -> -1
+                                        else -> 0
+                                    }
+                                    timelineDragX = 0f
+                                    if (delta != 0) {
+                                        shiftMonth(delta)
+                                    } else {
+                                        scope.launch {
+                                            timelineDragOffset.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                            )
+                                        }
+                                    }
+                                }
+                            )
+                        }
                 ) {
-                    items(filteredDailyGroups, key = { it.dateString }) { group ->
-                        DailyGroupItem(
-                            group = group,
-                            categoriesMap = categoriesMap,
-                            accountsMap = accountsMap,
-                            currencySymbol = currencySymbol,
-                            isMasked = isMasked,
-                            onItemClick = { tx -> selectedTxForDetail = tx }
-                        )
+                    if (monthGroups.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "本月暂无账目明细",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                TextButton(onClick = onQuickAdd) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("记下第一笔账")
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(monthGroups, key = { it.dateString }) { group ->
+                                DailyGroupItem(
+                                    group = group,
+                                    categoriesMap = categoriesMap,
+                                    accountsMap = accountsMap,
+                                    currencySymbol = currencySymbol,
+                                    isMasked = isMasked,
+                                    onItemClick = { tx -> selectedTxForDetail = tx }
+                                )
+                            }
+                        }
                     }
                 }
             }
         } else {
-            // Calendar View
-            LedgerCalendarView(
-                currentYearMonth = currentYearMonth,
-                transactions = monthTransactions,
-                categoriesMap = categoriesMap,
-                accountsMap = accountsMap,
-                currencySymbol = currencySymbol,
-                isMasked = isMasked,
-                onTransactionClick = { tx -> selectedTxForDetail = tx },
-                onQuickAdd = onQuickAdd
-            )
+            // Calendar View with smooth directional slide + fade transition
+            AnimatedContent(
+                targetState = currentYearMonth,
+                transitionSpec = {
+                    val dir = monthSlideDirection
+                    (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { dir * it / 3 } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -dir * it / 3 } + fadeOut(tween(180)))
+                },
+                modifier = Modifier.weight(1f),
+                label = "CalendarMonthTransition"
+            ) { animatedMonth ->
+                val animatedMonthTransactions = remember(allTransactions, animatedMonth) {
+                    val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
+                    allTransactions.filter { sdf.format(Date(it.timestamp)) == animatedMonth }
+                }
+                LedgerCalendarView(
+                    currentYearMonth = animatedMonth,
+                    transactions = animatedMonthTransactions,
+                    categoriesMap = categoriesMap,
+                    accountsMap = accountsMap,
+                    currencySymbol = currencySymbol,
+                    isMasked = isMasked,
+                    onTransactionClick = { tx -> selectedTxForDetail = tx },
+                    onQuickAdd = onQuickAdd,
+                    onShiftMonth = { delta -> shiftMonth(delta) }
+                )
+            }
         }
     }
 
     // Transaction Detail Sheet
     if (selectedTxForDetail != null) {
         val tx = selectedTxForDetail!!
+        val cat = categoriesMap[tx.categoryId]
+        val catDisplayName = formatCategoryDisplayName(cat, categoriesMap)
         TransactionDetailSheet(
             sheetState = detailSheetState,
             transaction = tx,
-            category = categoriesMap[tx.categoryId],
+            category = cat,
+            categoryDisplayName = catDisplayName,
             sourceAccount = accountsMap[tx.sourceAccountId],
             targetAccount = tx.targetAccountId?.let { accountsMap[it] },
             currencySymbol = currencySymbol,
@@ -502,7 +615,7 @@ fun LedgerScreen(
     // Delete Confirmation Dialog
     if (txToDelete != null) {
         val tx = txToDelete!!
-        val catName = categoriesMap[tx.categoryId]?.name ?: "账单记录"
+        val catName = formatCategoryDisplayName(categoriesMap[tx.categoryId], categoriesMap, "账单记录")
         AlertDialog(
             onDismissRequest = { txToDelete = null },
             title = { Text("删除该笔记录") },
@@ -671,7 +784,7 @@ private fun DailyGroupItem(
                             text = if (tx.type == TransactionType.TRANSFER) {
                                 "转账: ${srcAcc?.name ?: ""} → ${tgtAcc?.name ?: ""}"
                             } else {
-                                cat?.name ?: "未分类"
+                                formatCategoryDisplayName(cat, categoriesMap)
                             },
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onSurface

@@ -58,6 +58,7 @@ fun TransactionDetailSheet(
     sheetState: SheetState,
     transaction: TransactionRecord,
     category: CategoryItem?,
+    categoryDisplayName: String = category?.name ?: "未分类",
     sourceAccount: AccountItem?,
     targetAccount: AccountItem?,
     currencySymbol: String,
@@ -121,7 +122,7 @@ fun TransactionDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = if (transaction.type == TransactionType.TRANSFER) "账户互转" else (category?.name ?: "未分类"),
+                    text = if (transaction.type == TransactionType.TRANSFER) "账户互转" else categoryDisplayName,
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )

@@ -20,8 +20,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +65,8 @@ fun LuminaDonutChart(
     totalExpenseCents: Long,
     currencySymbol: String = "¥",
     isMasked: Boolean = false,
+    centerTitle: String = "总支出",
+    onCategoryDrillDown: ((CategoryBreakdown) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (breakdowns.isEmpty() || totalExpenseCents == 0L) {
@@ -80,14 +85,15 @@ fun LuminaDonutChart(
         return
     }
 
-    var selectedIndex by remember { mutableIntStateOf(-1) }
+    var selectedIndex by remember(breakdowns) { mutableIntStateOf(-1) }
     val animationProgress = remember { Animatable(0f) }
 
     LaunchedEffect(breakdowns) {
+        selectedIndex = -1
         animationProgress.snapTo(0f)
         animationProgress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing)
         )
     }
 
@@ -197,7 +203,7 @@ fun LuminaDonutChart(
                     )
                 } else {
                     Text(
-                        text = "总支出",
+                        text = centerTitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -221,6 +227,7 @@ fun LuminaDonutChart(
             for (i in breakdowns.indices) {
                 val item = breakdowns[i]
                 val isSelected = i == selectedIndex
+                val canDrillDown = item.subBreakdowns.isNotEmpty() && onCategoryDrillDown != null
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -229,7 +236,13 @@ fun LuminaDonutChart(
                             if (isSelected) MaterialTheme.colorScheme.surfaceVariant
                             else Color.Transparent
                         )
-                        .clickable { selectedIndex = if (selectedIndex == i) -1 else i }
+                        .clickable {
+                            if (canDrillDown) {
+                                onCategoryDrillDown!!(item)
+                            } else {
+                                selectedIndex = if (selectedIndex == i) -1 else i
+                            }
+                        }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -250,7 +263,7 @@ fun LuminaDonutChart(
                         text = String.format(Locale.US, "%.1f%%", item.percentage * 100f),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(end = 12.dp)
+                        modifier = Modifier.padding(end = 10.dp)
                     )
                     AmountText(
                         amountCents = item.totalCents,
@@ -258,6 +271,15 @@ fun LuminaDonutChart(
                         isMasked = isMasked,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                     )
+                    if (canDrillDown) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "查看子分类",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }

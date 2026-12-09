@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,38 +19,37 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CalendarToday
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -63,7 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -72,28 +70,29 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import org.lumina.ledger.core.recurring.RecurringScheduleCalculator
 import org.lumina.ledger.core.recurring.RecurringTransactionScheduler
 import org.lumina.ledger.data.db.LedgerDatabase
 import org.lumina.ledger.data.repository.LedgerRepository
 import org.lumina.ledger.model.AccountItem
 import org.lumina.ledger.model.CategoryItem
+import org.lumina.ledger.model.RecurringFrequency
 import org.lumina.ledger.model.RecurringTransaction
 import org.lumina.ledger.model.TransactionType
+import org.lumina.ledger.model.formatCategoryDisplayName
 import org.lumina.ledger.ui.components.AmountText
 import org.lumina.ledger.ui.components.getCategoryIcon
 import org.lumina.ledger.ui.components.parseAmountCents
@@ -101,12 +100,18 @@ import org.lumina.ledger.ui.components.parseColor
 import org.lumina.ledger.ui.theme.LuminaExpense
 import org.lumina.ledger.ui.theme.LuminaIncome
 import org.lumina.ledger.ui.theme.LuminaTransfer
+import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val NEXT_TRIGGER_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault())
+
+private val SLASH_DATE_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy/MM/dd", Locale.getDefault())
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,12 +121,11 @@ fun RecurringTransactionsScreen(
     currencySymbol: String,
     isMasked: Boolean,
     onBack: () -> Unit,
+    initialDraft: RecurringTransaction? = null,
+    openEditorInitially: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onBack)
-
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     val rules by repository.recurringTransactions.collectAsState()
     val categories by repository.categories.collectAsState()
@@ -130,16 +134,52 @@ fun RecurringTransactionsScreen(
     val categoriesMap = remember(categories) { categories.associateBy { it.id } }
     val accountsMap = remember(accounts) { accounts.associateBy { it.id } }
 
-    var showEditorSheet by remember { mutableStateOf(false) }
-    var editingRule by remember { mutableStateOf<RecurringTransaction?>(null) }
+    var showEditorScreen by remember(openEditorInitially, initialDraft) {
+        mutableStateOf(openEditorInitially)
+    }
+    var editingRule by remember(initialDraft) {
+        mutableStateOf<RecurringTransaction?>(initialDraft)
+    }
     var ruleToDelete by remember { mutableStateOf<RecurringTransaction?>(null) }
+
+    if (showEditorScreen) {
+        RecurringRuleEditorScreen(
+            categories = categories,
+            accounts = accounts,
+            currencySymbol = currencySymbol,
+            editingRule = editingRule,
+            onCancel = {
+                showEditorScreen = false
+                editingRule = null
+            },
+            onSave = { savedRule, isUpdate ->
+                if (isUpdate) {
+                    repository.updateRecurringTransaction(savedRule)
+                    Toast.makeText(context, "已更新周期账", Toast.LENGTH_SHORT).show()
+                } else {
+                    repository.addRecurringTransaction(savedRule)
+                    Toast.makeText(context, "已新增周期账", Toast.LENGTH_SHORT).show()
+                }
+                RecurringTransactionScheduler.triggerAsync(context, database)
+                showEditorScreen = false
+                editingRule = null
+            }
+        )
+        return
+    }
+
+    BackHandler(onBack = onBack)
 
     val enabledRules = remember(rules) { rules.filter { it.isEnabled } }
     val monthlyFixedExpenseCents = remember(enabledRules) {
-        enabledRules.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents }
+        enabledRules
+            .filter { it.type == TransactionType.EXPENSE && it.frequency == RecurringFrequency.MONTHLY }
+            .sumOf { it.amountCents }
     }
     val monthlyFixedIncomeCents = remember(enabledRules) {
-        enabledRules.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents }
+        enabledRules
+            .filter { it.type == TransactionType.INCOME && it.frequency == RecurringFrequency.MONTHLY }
+            .sumOf { it.amountCents }
     }
 
     Scaffold(
@@ -149,7 +189,7 @@ fun RecurringTransactionsScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "每月固定账单",
+                        text = "周期账",
                         fontWeight = FontWeight.Bold
                     )
                 },
@@ -171,7 +211,7 @@ fun RecurringTransactionsScreen(
             FloatingActionButton(
                 onClick = {
                     editingRule = null
-                    showEditorSheet = true
+                    showEditorScreen = true
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -179,7 +219,7 @@ fun RecurringTransactionsScreen(
             ) {
                 Icon(
                     imageVector = Icons.Default.Add,
-                    contentDescription = "新增固定账单"
+                    contentDescription = "新增周期账"
                 )
             }
         }
@@ -191,7 +231,6 @@ fun RecurringTransactionsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Overview Card
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -210,7 +249,7 @@ fun RecurringTransactionsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "每月自动录入概览",
+                                text = "周期记账概览",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -258,7 +297,7 @@ fun RecurringTransactionsScreen(
                         }
 
                         Text(
-                            text = "到达每月设定日期与时间后将自动生成账单并更新账户余额；若设备关机错过，打开应用时会自动补齐。",
+                            text = "支持按每天、每月、每年自动入账，并可配置起止日期（含永不终止）。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -287,12 +326,12 @@ fun RecurringTransactionsScreen(
                                 modifier = Modifier.size(48.dp)
                             )
                             Text(
-                                text = "暂无每月固定账单",
+                                text = "暂无周期账",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "适合房租水电、工资入账、会员订阅、固定定投等每月重复账目。",
+                                text = "适合房租水电、工资入账、会员订阅、年度保险等按日/月/年重复的账目。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -301,7 +340,7 @@ fun RecurringTransactionsScreen(
                             Button(
                                 onClick = {
                                     editingRule = null
-                                    showEditorSheet = true
+                                    showEditorScreen = true
                                 },
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -311,7 +350,7 @@ fun RecurringTransactionsScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("添加第一条固定账单")
+                                Text("新增周期账")
                             }
                         }
                     }
@@ -331,11 +370,11 @@ fun RecurringTransactionsScreen(
                         },
                         onEdit = {
                             editingRule = rule
-                            showEditorSheet = true
+                            showEditorScreen = true
                         },
                         onRunNow = {
                             repository.executeRecurringNow(rule)
-                            Toast.makeText(context, "已立即录入「${rule.name}」", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "已立即入账「${rule.name}」", Toast.LENGTH_SHORT).show()
                         },
                         onDelete = {
                             ruleToDelete = rule
@@ -346,42 +385,11 @@ fun RecurringTransactionsScreen(
         }
     }
 
-    if (showEditorSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        RecurringTransactionEditorSheet(
-            sheetState = sheetState,
-            categories = categories,
-            accounts = accounts,
-            currencySymbol = currencySymbol,
-            editingRule = editingRule,
-            onDismiss = {
-                scope.launch { sheetState.hide() }.invokeOnCompletion {
-                    showEditorSheet = false
-                    editingRule = null
-                }
-            },
-            onSave = { savedRule, isUpdate ->
-                if (isUpdate) {
-                    repository.updateRecurringTransaction(savedRule)
-                    Toast.makeText(context, "已更新固定账单", Toast.LENGTH_SHORT).show()
-                } else {
-                    repository.addRecurringTransaction(savedRule)
-                    Toast.makeText(context, "已创建固定账单", Toast.LENGTH_SHORT).show()
-                }
-                RecurringTransactionScheduler.triggerAsync(context, database)
-                scope.launch { sheetState.hide() }.invokeOnCompletion {
-                    showEditorSheet = false
-                    editingRule = null
-                }
-            }
-        )
-    }
-
     if (ruleToDelete != null) {
         val target = ruleToDelete!!
         AlertDialog(
             onDismissRequest = { ruleToDelete = null },
-            title = { Text("删除固定账单") },
+            title = { Text("删除周期账") },
             text = {
                 Text("确定删除「${target.name}」吗？删除后将不再自动记账，已生成的历史账单不受影响。")
             },
@@ -429,15 +437,46 @@ private fun RecurringRuleCard(
         else -> sourceAccount?.name ?: "未知账户"
     }
 
-    val nextTriggerText = remember(rule) {
-        if (!rule.isEnabled) {
-            "已暂停自动录入"
-        } else {
-            val nextDt = RecurringScheduleCalculator.calculateNextTriggerDateTime(rule, LocalDateTime.now())
-            if (nextDt != null) {
-                "下次: ${nextDt.format(NEXT_TRIGGER_FORMATTER)}"
-            } else {
-                "已暂停"
+    val scheduleSummary = remember(rule) {
+        when (rule.frequency) {
+            RecurringFrequency.DAILY -> String.format(
+                Locale.getDefault(),
+                "每天 %02d:%02d",
+                rule.hourOfDay,
+                rule.minute
+            )
+            RecurringFrequency.MONTHLY -> String.format(
+                Locale.getDefault(),
+                "每月 %d 日 %02d:%02d",
+                rule.dayOfMonth,
+                rule.hourOfDay,
+                rule.minute
+            )
+            RecurringFrequency.YEARLY -> String.format(
+                Locale.getDefault(),
+                "每年 %d月%d日 %02d:%02d",
+                rule.monthOfYear,
+                rule.dayOfMonth,
+                rule.hourOfDay,
+                rule.minute
+            )
+        }
+    }
+
+    val dateRangeSummary = remember(rule.startDate, rule.endDate) {
+        val startDisplay = rule.startDate.replace('-', '/')
+        val endDisplay = rule.endDate?.takeIf { it.isNotBlank() }?.replace('-', '/') ?: "永不终止"
+        "$startDisplay - $endDisplay"
+    }
+
+    val statusText = remember(rule) {
+        val now = LocalDateTime.now()
+        when {
+            RecurringScheduleCalculator.isEnded(rule, now) -> "已结束"
+            !rule.isEnabled -> "已暂停自动入账"
+            else -> {
+                val nextDt = RecurringScheduleCalculator.calculateNextTriggerDateTime(rule, now)
+                if (nextDt != null) "下次: ${nextDt.format(NEXT_TRIGGER_FORMATTER)}" else "已结束"
             }
         }
     }
@@ -452,7 +491,7 @@ private fun RecurringRuleCard(
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -488,16 +527,15 @@ private fun RecurringRuleCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = String.format(
-                            Locale.getDefault(),
-                            "每月 %d 日 %02d:%02d · %s",
-                            rule.dayOfMonth,
-                            rule.hourOfDay,
-                            rule.minute,
-                            accountLabel
-                        ),
+                        text = "$scheduleSummary · $accountLabel",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = dateRangeSummary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                         maxLines = 1
                     )
                 }
@@ -526,9 +564,13 @@ private fun RecurringRuleCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = nextTriggerText,
+                    text = statusText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (rule.isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (rule.isEnabled && statusText.startsWith("下次")) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     fontWeight = FontWeight.Medium
                 )
 
@@ -568,17 +610,19 @@ private fun RecurringRuleCard(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun RecurringTransactionEditorSheet(
-    sheetState: androidx.compose.material3.SheetState,
+private fun RecurringRuleEditorScreen(
     categories: List<CategoryItem>,
     accounts: List<AccountItem>,
     currencySymbol: String,
     editingRule: RecurringTransaction?,
-    onDismiss: () -> Unit,
+    onCancel: () -> Unit,
     onSave: (RecurringTransaction, Boolean) -> Unit
 ) {
+    BackHandler(onBack = onCancel)
+
     val context = LocalContext.current
-    val isEditing = editingRule != null
+    val isEditing = editingRule != null && editingRule.id > 0L
+    val today = remember { LocalDate.now() }
 
     var currentType by remember {
         mutableStateOf(editingRule?.type ?: TransactionType.EXPENSE)
@@ -595,11 +639,23 @@ private fun RecurringTransactionEditorSheet(
             } else ""
         )
     }
-    var noteInput by remember { mutableStateOf(editingRule?.note ?: "") }
+    var tagsInput by remember {
+        mutableStateOf(editingRule?.tags ?: "周期账")
+    }
+    var noteInput by remember {
+        mutableStateOf(editingRule?.note ?: "")
+    }
 
     val filteredCategories = remember(categories, currentType) {
         categories.filter { it.type == currentType }
     }
+    val primaryCategories = remember(filteredCategories) {
+        filteredCategories.filter { it.parentId == null }
+    }
+    val subcategoriesByParent = remember(filteredCategories) {
+        filteredCategories.filter { it.parentId != null }.groupBy { it.parentId!! }
+    }
+    val categoriesMap = remember(categories) { categories.associateBy { it.id } }
     var selectedCategoryId by remember(currentType, filteredCategories) {
         val initialId = if (editingRule != null && editingRule.type == currentType) {
             editingRule.categoryId
@@ -621,433 +677,644 @@ private fun RecurringTransactionEditorSheet(
         )
     }
 
-    var selectedDay by remember {
-        mutableIntStateOf(editingRule?.dayOfMonth ?: LocalDateTime.now().dayOfMonth.coerceIn(1, 31))
-    }
-    var selectedHour by remember { mutableIntStateOf(editingRule?.hourOfDay ?: 9) }
-    var selectedMinute by remember { mutableIntStateOf(editingRule?.minute ?: 0) }
-    var includeCurrentMonthIfPassed by remember { mutableStateOf(false) }
-
-    var showDayPickerDialog by remember { mutableStateOf(false) }
-    var showTimePickerDialog by remember { mutableStateOf(false) }
-
-    val now = remember { LocalDateTime.now() }
-    val isPassedThisMonth = remember(selectedDay, selectedHour, selectedMinute) {
-        RecurringScheduleCalculator.isCurrentMonthAlreadyPassed(
-            dayOfMonth = selectedDay,
-            hourOfDay = selectedHour,
-            minute = selectedMinute,
-            now = now
+    var startDate by remember {
+        mutableStateOf(
+            editingRule?.startDate?.let { RecurringScheduleCalculator.safeParseDate(it) } ?: today
         )
     }
+    var endDate by remember {
+        mutableStateOf(
+            editingRule?.endDate?.let { RecurringScheduleCalculator.safeParseDate(it) }
+        )
+    }
+    var frequency by remember {
+        mutableStateOf(editingRule?.frequency ?: RecurringFrequency.MONTHLY)
+    }
+    var selectedMonth by remember {
+        mutableIntStateOf(editingRule?.monthOfYear ?: today.monthValue)
+    }
+    var selectedDay by remember {
+        mutableIntStateOf(editingRule?.dayOfMonth ?: today.dayOfMonth)
+    }
+    var selectedHour by remember {
+        mutableIntStateOf(editingRule?.hourOfDay ?: 9)
+    }
+    var selectedMinute by remember {
+        mutableIntStateOf(editingRule?.minute ?: 0)
+    }
+    var hasCustomizedEntryDate by remember { mutableStateOf(isEditing || editingRule != null) }
+
+    var showCategoryPicker by remember { mutableStateOf(false) }
+    var showSourceAccountPicker by remember { mutableStateOf(false) }
+    var showTargetAccountPicker by remember { mutableStateOf(false) }
+    var showTagDialog by remember { mutableStateOf(false) }
+    var showStartDatePicker by remember { mutableStateOf(false) }
+    var showFrequencyPicker by remember { mutableStateOf(false) }
+    var showEntryDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
+    var showEndDateOptions by remember { mutableStateOf(false) }
+    var showEndDatePicker by remember { mutableStateOf(false) }
+
+    val selectedCategory = filteredCategories.find { it.id == selectedCategoryId }
+    val selectedSourceAccount = accounts.find { it.id == selectedSourceAccountId }
+    val selectedTargetAccount = accounts.find { it.id == selectedTargetAccountId }
+
+    val endBeforeStart = endDate != null && endDate!!.isBefore(startDate)
 
     val previewNextDateTime = remember(
+        startDate,
+        endDate,
+        frequency,
+        selectedMonth,
         selectedDay,
         selectedHour,
         selectedMinute,
-        includeCurrentMonthIfPassed,
-        isEditing,
         editingRule
     ) {
-        val previewRule = if (editingRule != null) {
+        val previewRule = RecurringTransaction(
+            id = editingRule?.id ?: 0L,
+            name = "",
+            type = currentType,
+            amountCents = 0L,
+            categoryId = selectedCategoryId,
+            sourceAccountId = selectedSourceAccountId,
+            frequency = frequency,
+            monthOfYear = selectedMonth,
+            dayOfMonth = selectedDay,
+            hourOfDay = selectedHour,
+            minute = selectedMinute,
+            isEnabled = true,
+            startDate = startDate.toString(),
+            endDate = endDate?.toString(),
+            lastExecutedDate = editingRule?.lastExecutedDate
+        )
+        RecurringScheduleCalculator.calculateNextTriggerDateTime(previewRule, LocalDateTime.now())
+    }
+
+    fun handleSave() {
+        val amountCents = parseAmountCents(amountInput)
+        if (amountCents <= 0L) {
+            Toast.makeText(context, "请输入有效的金额", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (selectedSourceAccountId == 0L) {
+            Toast.makeText(context, "请选择账户", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (currentType == TransactionType.TRANSFER && selectedSourceAccountId == selectedTargetAccountId) {
+            Toast.makeText(context, "转出与转入账户不能相同", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (endBeforeStart) {
+            Toast.makeText(context, "结束日期不能早于开始日期", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val fallbackName = if (currentType == TransactionType.TRANSFER) {
+            "周期转账"
+        } else {
+            selectedCategory?.name ?: "周期账"
+        }
+        val finalName = nameInput.trim().ifBlank { fallbackName }
+        val categoryIdToSave = if (currentType == TransactionType.TRANSFER) 0L else selectedCategoryId
+        val targetAccountToSave = if (currentType == TransactionType.TRANSFER) selectedTargetAccountId else null
+
+        val ruleToSave = if (editingRule != null && editingRule.id > 0L) {
             editingRule.copy(
+                name = finalName,
+                type = currentType,
+                amountCents = amountCents,
+                categoryId = categoryIdToSave,
+                sourceAccountId = selectedSourceAccountId,
+                targetAccountId = targetAccountToSave,
+                frequency = frequency,
+                monthOfYear = selectedMonth,
                 dayOfMonth = selectedDay,
                 hourOfDay = selectedHour,
                 minute = selectedMinute,
-                isEnabled = true
+                startDate = startDate.toString(),
+                endDate = endDate?.toString(),
+                tags = tagsInput.trim(),
+                note = noteInput.trim()
             )
         } else {
-            val startYm = RecurringScheduleCalculator.calculateInitialStartYearMonth(
-                dayOfMonth = selectedDay,
-                hourOfDay = selectedHour,
-                minute = selectedMinute,
-                now = now,
-                includeCurrentMonthIfPassed = includeCurrentMonthIfPassed
-            )
             RecurringTransaction(
-                name = "",
+                name = finalName,
                 type = currentType,
-                amountCents = 0L,
-                categoryId = selectedCategoryId,
+                amountCents = amountCents,
+                categoryId = categoryIdToSave,
                 sourceAccountId = selectedSourceAccountId,
+                targetAccountId = targetAccountToSave,
+                frequency = frequency,
+                monthOfYear = selectedMonth,
                 dayOfMonth = selectedDay,
                 hourOfDay = selectedHour,
                 minute = selectedMinute,
                 isEnabled = true,
-                startYearMonth = startYm.toString()
+                startDate = startDate.toString(),
+                endDate = endDate?.toString(),
+                lastExecutedDate = null,
+                tags = tagsInput.trim().ifBlank { "周期账" },
+                note = noteInput.trim()
             )
         }
-        RecurringScheduleCalculator.calculateNextTriggerDateTime(previewRule, now)
+
+        onSave(ruleToSave, isEditing)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { BottomSheetDefaults.DragHandle() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        Column(
+        // Top Action Bar (Cancel | Title | Save) matching feat.jpg
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            TextButton(onClick = onCancel) {
                 Text(
-                    text = if (isEditing) "编辑固定账单" else "新增每月固定账单",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "关闭",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Transaction Type Switcher
-            val types = listOf(
-                TransactionType.EXPENSE to "支出",
-                TransactionType.INCOME to "收入",
-                TransactionType.TRANSFER to "转账"
-            )
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                types.forEachIndexed { index, (type, label) ->
-                    val selected = currentType == type
-                    SegmentedButton(
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = types.size),
-                        onClick = { currentType = type },
-                        selected = selected,
-                        label = {
-                            Text(
-                                text = label,
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
-                    )
-                }
-            }
-
-            // Rule Name
-            OutlinedTextField(
-                value = nameInput,
-                onValueChange = { nameInput = it },
-                label = { Text("固定账单名称") },
-                placeholder = { Text("例如: 房租、工资、宽带费") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // Amount
-            OutlinedTextField(
-                value = amountInput,
-                onValueChange = { amountInput = it },
-                label = { Text("金额 ($currencySymbol)") },
-                placeholder = { Text("例如 2500.00") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // Category Selection (for Expense / Income)
-            if (currentType != TransactionType.TRANSFER) {
-                Text(
-                    text = "选择分类",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    filteredCategories.forEach { cat ->
-                        val selected = cat.id == selectedCategoryId
-                        val catColor = parseColor(cat.colorHex)
-                        FilterChip(
-                            selected = selected,
-                            onClick = { selectedCategoryId = cat.id },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = getCategoryIcon(cat.iconName),
-                                    contentDescription = null,
-                                    tint = if (selected) catColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = { Text(cat.name, fontSize = 12.sp) }
-                        )
-                    }
-                }
-            }
-
-            // Account Selection
-            Text(
-                text = if (currentType == TransactionType.TRANSFER) "转出账户" else "关联账户",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                accounts.forEach { acc ->
-                    FilterChip(
-                        selected = acc.id == selectedSourceAccountId,
-                        onClick = { selectedSourceAccountId = acc.id },
-                        label = { Text(acc.name, fontSize = 12.sp) }
-                    )
-                }
-            }
-
-            if (currentType == TransactionType.TRANSFER) {
-                Text(
-                    text = "转入账户",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    accounts.forEach { acc ->
-                        FilterChip(
-                            selected = acc.id == selectedTargetAccountId,
-                            onClick = { selectedTargetAccountId = acc.id },
-                            label = { Text(acc.name, fontSize = 12.sp) }
-                        )
-                    }
-                }
-            }
-
-            // Schedule Picker: Day of Month + Time of Day
-            Text(
-                text = "每月固定录入时间",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { showDayPickerDialog = true },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CalendarToday,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("每月 $selectedDay 日")
-                }
-
-                OutlinedButton(
-                    onClick = { showTimePickerDialog = true },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AccessTime,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(String.format(Locale.getDefault(), "%02d:%02d", selectedHour, selectedMinute))
-                }
-            }
-
-            if (selectedDay >= 29) {
-                Text(
-                    text = "提示：若当月不足 $selectedDay 天（如 2 月或小月），将自动顺延至当月最后一天录入。",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "取消",
+                    fontSize = 15.sp,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-
-            if (previewNextDateTime != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = if (!isEditing && isPassedThisMonth && includeCurrentMonthIfPassed) {
-                            "保存后将立即补录本月账单，下次自动录入: ${previewNextDateTime.format(NEXT_TRIGGER_FORMATTER)}"
-                        } else {
-                            "下次自动录入: ${previewNextDateTime.format(NEXT_TRIGGER_FORMATTER)}"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-
-            if (!isEditing && isPassedThisMonth) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "本月已过，立即补录本月账单",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "关闭则从下月起开始自动录入",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = includeCurrentMonthIfPassed,
-                        onCheckedChange = { includeCurrentMonthIfPassed = it }
-                    )
-                }
-            }
-
-            // Optional Note
-            OutlinedTextField(
-                value = noteInput,
-                onValueChange = { noteInput = it },
-                label = { Text("备注 (可选)") },
-                placeholder = { Text("留空则默认使用固定账单名称") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            Text(
+                text = if (isEditing) "编辑周期账" else "新增周期账",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
             )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Button(
-                onClick = {
-                    val amountCents = parseAmountCents(amountInput)
-                    if (amountCents <= 0L) {
-                        Toast.makeText(context, "请输入有效的金额", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-                    if (selectedSourceAccountId == 0L) {
-                        Toast.makeText(context, "请选择关联账户", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-                    if (currentType == TransactionType.TRANSFER && selectedSourceAccountId == selectedTargetAccountId) {
-                        Toast.makeText(context, "转出与转入账户不能相同", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-
-                    val fallbackName = if (currentType == TransactionType.TRANSFER) {
-                        "每月固定转账"
-                    } else {
-                        filteredCategories.find { it.id == selectedCategoryId }?.name ?: "固定账单"
-                    }
-                    val finalName = nameInput.trim().ifBlank { fallbackName }
-                    val categoryIdToSave = if (currentType == TransactionType.TRANSFER) 0L else selectedCategoryId
-                    val targetAccountToSave = if (currentType == TransactionType.TRANSFER) selectedTargetAccountId else null
-
-                    val currentNow = LocalDateTime.now()
-                    val ruleToSave = if (editingRule != null) {
-                        editingRule.copy(
-                            name = finalName,
-                            type = currentType,
-                            amountCents = amountCents,
-                            categoryId = categoryIdToSave,
-                            sourceAccountId = selectedSourceAccountId,
-                            targetAccountId = targetAccountToSave,
-                            dayOfMonth = selectedDay,
-                            hourOfDay = selectedHour,
-                            minute = selectedMinute,
-                            note = noteInput.trim()
-                        )
-                    } else {
-                        val startYm = RecurringScheduleCalculator.calculateInitialStartYearMonth(
-                            dayOfMonth = selectedDay,
-                            hourOfDay = selectedHour,
-                            minute = selectedMinute,
-                            now = currentNow,
-                            includeCurrentMonthIfPassed = includeCurrentMonthIfPassed
-                        )
-                        RecurringTransaction(
-                            name = finalName,
-                            type = currentType,
-                            amountCents = amountCents,
-                            categoryId = categoryIdToSave,
-                            sourceAccountId = selectedSourceAccountId,
-                            targetAccountId = targetAccountToSave,
-                            dayOfMonth = selectedDay,
-                            hourOfDay = selectedHour,
-                            minute = selectedMinute,
-                            isEnabled = true,
-                            startYearMonth = startYm.toString(),
-                            lastExecutedYearMonth = null,
-                            note = noteInput.trim()
-                        )
-                    }
-
-                    onSave(ruleToSave, isEditing)
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
+            TextButton(onClick = { handleSave() }) {
                 Text(
-                    text = if (isEditing) "保存修改" else "保存固定账单",
-                    fontWeight = FontWeight.Bold
+                    text = "保存",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Card 1: Type & Category
+            EditorGroupCard {
+                val types = listOf(
+                    TransactionType.EXPENSE to "支出",
+                    TransactionType.INCOME to "收入",
+                    TransactionType.TRANSFER to "转账"
+                )
+                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        types.forEachIndexed { index, (type, label) ->
+                            val selected = currentType == type
+                            SegmentedButton(
+                                shape = SegmentedButtonDefaults.itemShape(index = index, count = types.size),
+                                onClick = { currentType = type },
+                                selected = selected,
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (currentType != TransactionType.TRANSFER) {
+                    EditorDivider()
+                    EditorValueRow(
+                        label = "类别",
+                        value = formatCategoryDisplayName(selectedCategory, categoriesMap, "选择类别"),
+                        onClick = { showCategoryPicker = true }
+                    )
+                }
+            }
+
+            // Card 2: Amount, Name, Account, Tags
+            EditorGroupCard {
+                EditorInputRow(
+                    label = "金额 ($currencySymbol)",
+                    value = amountInput,
+                    onValueChange = { amountInput = it },
+                    placeholder = "0.00",
+                    keyboardType = KeyboardType.Decimal
+                )
+                EditorDivider()
+                EditorInputRow(
+                    label = "名称",
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    placeholder = selectedCategory?.name ?: "默认使用类别名",
+                    keyboardType = KeyboardType.Text
+                )
+                EditorDivider()
+                if (currentType == TransactionType.TRANSFER) {
+                    EditorValueRow(
+                        label = "转出账户",
+                        value = selectedSourceAccount?.name ?: "选择账户",
+                        onClick = { showSourceAccountPicker = true }
+                    )
+                    EditorDivider()
+                    EditorValueRow(
+                        label = "转入账户",
+                        value = selectedTargetAccount?.name ?: "选择账户",
+                        onClick = { showTargetAccountPicker = true }
+                    )
+                } else {
+                    EditorValueRow(
+                        label = "账户",
+                        value = selectedSourceAccount?.name ?: "选择账户",
+                        onClick = { showSourceAccountPicker = true }
+                    )
+                }
+                EditorDivider()
+                EditorValueRow(
+                    label = "标签",
+                    value = tagsInput.ifBlank { "无标签" },
+                    isPlaceholder = tagsInput.isBlank(),
+                    onClick = { showTagDialog = true }
+                )
+            }
+
+            // Card 3: Schedule Settings (Start Date, Repeat Frequency, Entry Date, Entry Time, End Date)
+            EditorGroupCard {
+                EditorValueRow(
+                    label = "开始日期",
+                    value = startDate.format(SLASH_DATE_FORMATTER),
+                    onClick = { showStartDatePicker = true }
+                )
+                EditorDivider()
+                EditorValueRow(
+                    label = "重复周期",
+                    value = when (frequency) {
+                        RecurringFrequency.DAILY -> "每天"
+                        RecurringFrequency.MONTHLY -> "每月"
+                        RecurringFrequency.YEARLY -> "每年"
+                    },
+                    onClick = { showFrequencyPicker = true }
+                )
+                EditorDivider()
+                when (frequency) {
+                    RecurringFrequency.DAILY -> {
+                        EditorValueRow(
+                            label = "入账日期",
+                            value = "每日",
+                            showChevron = false,
+                            onClick = null
+                        )
+                    }
+                    RecurringFrequency.MONTHLY -> {
+                        EditorValueRow(
+                            label = "入账日期",
+                            value = "每月${selectedDay}日",
+                            onClick = { showEntryDatePicker = true }
+                        )
+                    }
+                    RecurringFrequency.YEARLY -> {
+                        EditorValueRow(
+                            label = "入账日期",
+                            value = "${selectedMonth}月${selectedDay}日",
+                            onClick = { showEntryDatePicker = true }
+                        )
+                    }
+                }
+                EditorDivider()
+                EditorValueRow(
+                    label = "入账时间",
+                    value = String.format(Locale.getDefault(), "%02d:%02d", selectedHour, selectedMinute),
+                    onClick = { showTimePicker = true }
+                )
+                EditorDivider()
+                EditorValueRow(
+                    label = "结束日期",
+                    value = endDate?.format(SLASH_DATE_FORMATTER) ?: "永不终止",
+                    onClick = { showEndDateOptions = true }
+                )
+            }
+
+            // Card 4: Note
+            EditorGroupCard {
+                EditorInputRow(
+                    label = "备注",
+                    value = noteInput,
+                    onValueChange = { noteInput = it },
+                    placeholder = "请输入备注",
+                    keyboardType = KeyboardType.Text
+                )
+            }
+
+            // Live Next Trigger Preview / Validation Info
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                val previewText = when {
+                    endBeforeStart -> "提示：结束日期不能早于开始日期"
+                    previewNextDateTime != null -> "下次自动入账: ${previewNextDateTime.format(NEXT_TRIGGER_FORMATTER)}"
+                    else -> "当前起止时间范围内无待入账日期"
+                }
+                Text(
+                    text = previewText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (endBeforeStart) LuminaExpense else MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            if (frequency != RecurringFrequency.DAILY && selectedDay >= 29) {
+                Text(
+                    text = "提示：若当月不足 $selectedDay 天（如 2 月或小月），将自动顺延至当月最后一天入账。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
     }
 
-    if (showDayPickerDialog) {
-        DayOfMonthPickerDialog(
-            selectedDay = selectedDay,
-            onSelectDay = { day ->
-                selectedDay = day
-                showDayPickerDialog = false
+    // Category Picker Dialog (Two-level: Primary + Subcategories)
+    if (showCategoryPicker) {
+        AlertDialog(
+            onDismissRequest = { showCategoryPicker = false },
+            title = { Text("选择类别") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    primaryCategories.forEach { primary ->
+                        val subs = subcategoriesByParent[primary.id].orEmpty()
+                        val primarySelected = primary.id == selectedCategoryId
+                        val primaryColor = parseColor(primary.colorHex)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = primarySelected,
+                                onClick = {
+                                    selectedCategoryId = primary.id
+                                    showCategoryPicker = false
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = getCategoryIcon(primary.iconName),
+                                        contentDescription = null,
+                                        tint = if (primarySelected) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = primary.name,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            )
+
+                            if (subs.isNotEmpty()) {
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    subs.forEach { sub ->
+                                        val subSelected = sub.id == selectedCategoryId
+                                        val subColor = parseColor(sub.colorHex)
+                                        FilterChip(
+                                            selected = subSelected,
+                                            onClick = {
+                                                selectedCategoryId = sub.id
+                                                showCategoryPicker = false
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = getCategoryIcon(sub.iconName),
+                                                    contentDescription = null,
+                                                    tint = if (subSelected) subColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            },
+                                            label = { Text(sub.name, fontSize = 12.sp) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             },
-            onDismiss = { showDayPickerDialog = false }
+            confirmButton = {
+                TextButton(onClick = { showCategoryPicker = false }) {
+                    Text("关闭")
+                }
+            }
         )
     }
 
-    if (showTimePickerDialog) {
+    // Source / Target Account Picker Dialogs
+    if (showSourceAccountPicker) {
+        AccountPickerDialog(
+            title = if (currentType == TransactionType.TRANSFER) "选择转出账户" else "选择账户",
+            accounts = accounts,
+            selectedId = selectedSourceAccountId,
+            onSelect = {
+                selectedSourceAccountId = it
+                showSourceAccountPicker = false
+            },
+            onDismiss = { showSourceAccountPicker = false }
+        )
+    }
+
+    if (showTargetAccountPicker) {
+        AccountPickerDialog(
+            title = "选择转入账户",
+            accounts = accounts,
+            selectedId = selectedTargetAccountId,
+            onSelect = {
+                selectedTargetAccountId = it
+                showTargetAccountPicker = false
+            },
+            onDismiss = { showTargetAccountPicker = false }
+        )
+    }
+
+    // Tag Edit Dialog
+    if (showTagDialog) {
+        var tempTag by remember { mutableStateOf(tagsInput) }
+        AlertDialog(
+            onDismissRequest = { showTagDialog = false },
+            title = { Text("设置标签") },
+            text = {
+                OutlinedTextField(
+                    value = tempTag,
+                    onValueChange = { tempTag = it },
+                    label = { Text("标签 (可用逗号分隔)") },
+                    placeholder = { Text("例如: 周期账,房租") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        tagsInput = tempTag.trim()
+                        showTagDialog = false
+                    }
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTagDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    // Start Date Picker
+    if (showStartDatePicker) {
+        val initialMillis = startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showStartDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            val picked = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                            startDate = picked
+                            if (!hasCustomizedEntryDate) {
+                                selectedMonth = picked.monthValue
+                                selectedDay = picked.dayOfMonth
+                            }
+                        }
+                        showStartDatePicker = false
+                    }
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStartDatePicker = false }) {
+                    Text("取消")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    // Frequency Picker
+    if (showFrequencyPicker) {
+        val options = listOf(
+            RecurringFrequency.DAILY to "每天",
+            RecurringFrequency.MONTHLY to "每月",
+            RecurringFrequency.YEARLY to "每年"
+        )
+        AlertDialog(
+            onDismissRequest = { showFrequencyPicker = false },
+            title = { Text("选择重复周期") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    options.forEach { (freq, label) ->
+                        val selected = freq == frequency
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    frequency = freq
+                                    showFrequencyPicker = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                            if (selected) {
+                                Text(
+                                    text = "当前",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFrequencyPicker = false }) {
+                    Text("关闭")
+                }
+            }
+        )
+    }
+
+    // Entry Date Picker (Monthly Day or Yearly Month+Day)
+    if (showEntryDatePicker) {
+        if (frequency == RecurringFrequency.MONTHLY) {
+            DayOfMonthPickerDialog(
+                selectedDay = selectedDay,
+                onSelectDay = { day ->
+                    selectedDay = day
+                    hasCustomizedEntryDate = true
+                    showEntryDatePicker = false
+                },
+                onDismiss = { showEntryDatePicker = false }
+            )
+        } else if (frequency == RecurringFrequency.YEARLY) {
+            MonthDayPickerDialog(
+                initialMonth = selectedMonth,
+                initialDay = selectedDay,
+                onConfirm = { m, d ->
+                    selectedMonth = m
+                    selectedDay = d
+                    hasCustomizedEntryDate = true
+                    showEntryDatePicker = false
+                },
+                onDismiss = { showEntryDatePicker = false }
+            )
+        }
+    }
+
+    // Time Picker
+    if (showTimePicker) {
         val timePickerState = rememberTimePickerState(
             initialHour = selectedHour,
             initialMinute = selectedMinute,
             is24Hour = true
         )
         AlertDialog(
-            onDismissRequest = { showTimePickerDialog = false },
-            title = { Text("选择固定录入时间") },
+            onDismissRequest = { showTimePicker = false },
+            title = { Text("选择入账时间") },
             text = {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -1061,19 +1328,290 @@ private fun RecurringTransactionEditorSheet(
                     onClick = {
                         selectedHour = timePickerState.hour
                         selectedMinute = timePickerState.minute
-                        showTimePickerDialog = false
+                        showTimePicker = false
                     }
                 ) {
                     Text("确定")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showTimePickerDialog = false }) {
+                TextButton(onClick = { showTimePicker = false }) {
                     Text("取消")
                 }
             }
         )
     }
+
+    // End Date Options Dialog: 永不终止 vs 设置终止日期(年月日)
+    if (showEndDateOptions) {
+        AlertDialog(
+            onDismissRequest = { showEndDateOptions = false },
+            title = { Text("设置结束日期") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                endDate = null
+                                showEndDateOptions = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "永不终止",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (endDate == null) FontWeight.Bold else FontWeight.Normal,
+                                color = if (endDate == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "按周期持续自动记账，直至手动暂停或删除",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                showEndDateOptions = false
+                                showEndDatePicker = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "设置终止日期 (年/月/日)",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (endDate != null) FontWeight.Bold else FontWeight.Normal,
+                                color = if (endDate != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = endDate?.let { "当前: ${it.format(SLASH_DATE_FORMATTER)}" } ?: "指定具体的最后入账日期",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showEndDateOptions = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    // End Date Calendar Picker
+    if (showEndDatePicker) {
+        val seedDate = endDate ?: startDate.plusYears(1)
+        val initialMillis = seedDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showEndDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            endDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                        }
+                        showEndDatePicker = false
+                    }
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEndDatePicker = false }) {
+                    Text("取消")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+}
+
+@Composable
+private fun EditorGroupCard(
+    content: @Composable () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun EditorDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    )
+}
+
+@Composable
+private fun EditorValueRow(
+    label: String,
+    value: String,
+    isPlaceholder: Boolean = false,
+    showChevron: Boolean = true,
+    onClick: (() -> Unit)?
+) {
+    val rowModifier = if (onClick != null) {
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    Row(
+        modifier = rowModifier.padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isPlaceholder) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (showChevron) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorInputRow(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    keyboardType: KeyboardType
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    textAlign = TextAlign.End
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.End
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountPickerDialog(
+    title: String,
+    accounts: List<AccountItem>,
+    selectedId: Long,
+    onSelect: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                accounts.forEach { acc ->
+                    val selected = acc.id == selectedId
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(acc.id) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = acc.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (selected) {
+                            Text(
+                                text = "已选",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭")
+            }
+        }
+    )
 }
 
 @Composable
@@ -1084,7 +1622,7 @@ private fun DayOfMonthPickerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择每月日期 (1–31日)") },
+        title = { Text("选择入账日期 (1–31日)") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -1092,46 +1630,7 @@ private fun DayOfMonthPickerDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                for (rowIdx in 0 until 5) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        for (colIdx in 0 until 7) {
-                            val day = rowIdx * 7 + colIdx + 1
-                            if (day <= 31) {
-                                val isSelected = day == selectedDay
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            if (isSelected) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                        )
-                                        .border(
-                                            width = if (isSelected) 0.dp else 1.dp,
-                                            color = if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant,
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .clickable { onSelectDay(day) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = day.toString(),
-                                        fontSize = 13.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary
-                                        else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            } else {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
+                DayGrid(selectedDay = selectedDay, onSelectDay = onSelectDay)
             }
         },
         confirmButton = {},
@@ -1141,4 +1640,126 @@ private fun DayOfMonthPickerDialog(
             }
         }
     )
+}
+
+@Composable
+private fun MonthDayPickerDialog(
+    initialMonth: Int,
+    initialDay: Int,
+    onConfirm: (Int, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var month by remember { mutableIntStateOf(initialMonth.coerceIn(1, 12)) }
+    var day by remember { mutableIntStateOf(initialDay.coerceIn(1, 31)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择每年入账日期 (${month}月${day}日)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "月份",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                for (rowIdx in 0 until 3) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        for (colIdx in 0 until 4) {
+                            val m = rowIdx * 4 + colIdx + 1
+                            val isSelected = m == month
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    )
+                                    .clickable { month = m },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${m}月",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "日期",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                DayGrid(selectedDay = day, onSelectDay = { day = it })
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(month, day) }) {
+                Text("确定")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
+}
+
+@Composable
+private fun DayGrid(
+    selectedDay: Int,
+    onSelectDay: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (rowIdx in 0 until 5) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (colIdx in 0 until 7) {
+                    val day = rowIdx * 7 + colIdx + 1
+                    if (day <= 31) {
+                        val isSelected = day == selectedDay
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                )
+                                .border(
+                                    width = if (isSelected) 0.dp else 1.dp,
+                                    color = if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onSelectDay(day) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = day.toString(),
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
 }

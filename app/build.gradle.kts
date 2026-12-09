@@ -21,8 +21,8 @@ android {
         applicationId = "org.lumina.ledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "1.2.0"
+        versionCode = 22
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

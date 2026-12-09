@@ -6,39 +6,47 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lumina.ledger.core.recurring.RecurringScheduleCalculator
+import org.lumina.ledger.model.RecurringFrequency
 import org.lumina.ledger.model.RecurringTransaction
 import org.lumina.ledger.model.TransactionType
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
 
 class RecurringScheduleCalculatorTest {
 
     private fun sampleRule(
+        frequency: RecurringFrequency = RecurringFrequency.MONTHLY,
+        monthOfYear: Int = 1,
         dayOfMonth: Int = 10,
         hourOfDay: Int = 9,
         minute: Int = 0,
         isEnabled: Boolean = true,
-        startYearMonth: String = "2026-10",
-        lastExecutedYearMonth: String? = null
+        startDate: String = "2026-10-01",
+        endDate: String? = null,
+        lastExecutedDate: String? = null
     ): RecurringTransaction {
         return RecurringTransaction(
             id = 1L,
-            name = "Rent",
+            name = "Periodic Entry",
             type = TransactionType.EXPENSE,
             amountCents = 250000L,
             categoryId = 6L,
             sourceAccountId = 2L,
+            frequency = frequency,
+            monthOfYear = monthOfYear,
             dayOfMonth = dayOfMonth,
             hourOfDay = hourOfDay,
             minute = minute,
             isEnabled = isEnabled,
-            startYearMonth = startYearMonth,
-            lastExecutedYearMonth = lastExecutedYearMonth
+            startDate = startDate,
+            endDate = endDate,
+            lastExecutedDate = lastExecutedDate
         )
     }
 
     @Test
-    fun testShortMonthDayClamping() {
+    fun testShortMonthAndLeapYearDayClamping() {
         assertEquals(31, RecurringScheduleCalculator.resolveDayInMonth(YearMonth.of(2026, 1), 31))
         assertEquals(28, RecurringScheduleCalculator.resolveDayInMonth(YearMonth.of(2026, 2), 31))
         assertEquals(29, RecurringScheduleCalculator.resolveDayInMonth(YearMonth.of(2028, 2), 31))
@@ -46,111 +54,125 @@ class RecurringScheduleCalculatorTest {
     }
 
     @Test
-    fun testPendingExecutionsBeforeAtAndAfterDueTime() {
-        val rule = sampleRule(dayOfMonth = 6, hourOfDay = 9, minute = 0, startYearMonth = "2026-12")
+    fun testDailyScheduleWithEndDateBounds() {
+        val rule = sampleRule(
+            frequency = RecurringFrequency.DAILY,
+            hourOfDay = 8,
+            minute = 30,
+            startDate = "2026-12-03",
+            endDate = "2026-12-05"
+        )
+        val now = LocalDateTime.of(2026, 12, 6, 10, 0)
 
-        // Before due time
-        val before = LocalDateTime.of(2026, 12, 6, 8, 59)
-        assertTrue(RecurringScheduleCalculator.calculatePendingExecutions(rule, before).isEmpty())
+        val pending = RecurringScheduleCalculator.calculatePendingExecutions(rule, now)
+        assertEquals(3, pending.size)
+        assertEquals(LocalDate.of(2026, 12, 3), pending[0].occurrenceDate)
+        assertEquals(LocalDate.of(2026, 12, 4), pending[1].occurrenceDate)
+        assertEquals(LocalDate.of(2026, 12, 5), pending[2].occurrenceDate)
 
-        // Exactly at due time
-        val exact = LocalDateTime.of(2026, 12, 6, 9, 0)
-        val exactPending = RecurringScheduleCalculator.calculatePendingExecutions(rule, exact)
-        assertEquals(1, exactPending.size)
-        assertEquals(YearMonth.of(2026, 12), exactPending[0].yearMonth)
-        assertEquals(LocalDateTime.of(2026, 12, 6, 9, 0), exactPending[0].scheduledDateTime)
-
-        // After due time
-        val after = LocalDateTime.of(2026, 12, 6, 12, 30)
-        val afterPending = RecurringScheduleCalculator.calculatePendingExecutions(rule, after)
-        assertEquals(1, afterPending.size)
-        assertEquals(YearMonth.of(2026, 12), afterPending[0].yearMonth)
+        // After final occurrence is recorded, no next trigger and isEnded == true
+        val completedRule = rule.copy(lastExecutedDate = "2026-12-05")
+        assertTrue(RecurringScheduleCalculator.calculatePendingExecutions(completedRule, now).isEmpty())
+        assertNull(RecurringScheduleCalculator.calculateNextTriggerDateTime(completedRule, now))
+        assertTrue(RecurringScheduleCalculator.isEnded(completedRule, now))
     }
 
     @Test
-    fun testMultiMonthCatchUpInChronologicalOrder() {
+    fun testMonthlyCatchUpAndIdempotency() {
         val rule = sampleRule(
+            frequency = RecurringFrequency.MONTHLY,
             dayOfMonth = 10,
             hourOfDay = 9,
             minute = 30,
-            startYearMonth = "2026-08",
-            lastExecutedYearMonth = "2026-09"
+            startDate = "2026-08-01",
+            endDate = null,
+            lastExecutedDate = "2026-09-10"
         )
         val now = LocalDateTime.of(2026, 12, 6, 10, 0)
 
         val pending = RecurringScheduleCalculator.calculatePendingExecutions(rule, now)
         assertEquals(2, pending.size)
-        assertEquals(YearMonth.of(2026, 10), pending[0].yearMonth)
+        assertEquals(LocalDate.of(2026, 10, 10), pending[0].occurrenceDate)
         assertEquals(LocalDateTime.of(2026, 10, 10, 9, 30), pending[0].scheduledDateTime)
-        assertEquals(YearMonth.of(2026, 11), pending[1].yearMonth)
+        assertEquals(LocalDate.of(2026, 11, 10), pending[1].occurrenceDate)
         assertEquals(LocalDateTime.of(2026, 11, 10, 9, 30), pending[1].scheduledDateTime)
+
+        // Next trigger for never-ending monthly rule
+        assertEquals(
+            LocalDateTime.of(2026, 12, 10, 9, 30),
+            RecurringScheduleCalculator.calculateNextTriggerDateTime(rule, now)
+        )
+        assertFalse(RecurringScheduleCalculator.isEnded(rule, now))
+
+        // Idempotent when 2026-12-10 is already recorded
+        val decDone = rule.copy(dayOfMonth = 5, lastExecutedDate = "2026-12-05")
+        assertTrue(RecurringScheduleCalculator.calculatePendingExecutions(decDone, now).isEmpty())
+        assertEquals(
+            LocalDateTime.of(2027, 1, 5, 9, 30),
+            RecurringScheduleCalculator.calculateNextTriggerDateTime(decDone, now)
+        )
     }
 
     @Test
-    fun testIdempotencyWhenCurrentMonthAlreadyExecuted() {
+    fun testYearlyScheduleIncludingLeapDayClamping() {
         val rule = sampleRule(
-            dayOfMonth = 5,
-            hourOfDay = 8,
-            minute = 0,
-            startYearMonth = "2026-10",
-            lastExecutedYearMonth = "2026-12"
+            frequency = RecurringFrequency.YEARLY,
+            monthOfYear = 2,
+            dayOfMonth = 29,
+            hourOfDay = 9,
+            minute = 33,
+            startDate = "2026-01-01",
+            endDate = null
         )
         val now = LocalDateTime.of(2026, 12, 6, 10, 0)
 
-        assertTrue(RecurringScheduleCalculator.calculatePendingExecutions(rule, now).isEmpty())
+        // 2026 is not a leap year -> 2026-02-28 was due
+        val pending = RecurringScheduleCalculator.calculatePendingExecutions(rule, now)
+        assertEquals(1, pending.size)
+        assertEquals(LocalDate.of(2026, 2, 28), pending[0].occurrenceDate)
+
+        // Next trigger after 2026-02-28 executed is 2027-02-28, then 2028-02-29
+        val after2026 = rule.copy(lastExecutedDate = "2026-02-28")
         assertEquals(
-            LocalDateTime.of(2027, 1, 5, 8, 0),
-            RecurringScheduleCalculator.calculateNextTriggerDateTime(rule, now)
+            LocalDateTime.of(2027, 2, 28, 9, 33),
+            RecurringScheduleCalculator.calculateNextTriggerDateTime(after2026, now)
         )
+
+        val nowIn2027 = LocalDateTime.of(2027, 3, 1, 10, 0)
+        val after2027 = rule.copy(lastExecutedDate = "2027-02-28")
+        assertEquals(
+            LocalDateTime.of(2028, 2, 29, 9, 33),
+            RecurringScheduleCalculator.calculateNextTriggerDateTime(after2027, nowIn2027)
+        )
+    }
+
+    @Test
+    fun testEndDateBeforeStartDateYieldsNoTriggers() {
+        val rule = sampleRule(
+            frequency = RecurringFrequency.DAILY,
+            startDate = "2026-12-10",
+            endDate = "2026-12-05"
+        )
+        val now = LocalDateTime.of(2026, 12, 12, 10, 0)
+
+        assertTrue(RecurringScheduleCalculator.calculatePendingExecutions(rule, now).isEmpty())
+        assertNull(RecurringScheduleCalculator.calculateNextTriggerDateTime(rule, now))
+        assertTrue(RecurringScheduleCalculator.isEnded(rule, now))
     }
 
     @Test
     fun testDisabledRuleProducesNoPendingAndNullNextTrigger() {
         val rule = sampleRule(
+            frequency = RecurringFrequency.MONTHLY,
             dayOfMonth = 1,
             hourOfDay = 8,
             minute = 0,
             isEnabled = false,
-            startYearMonth = "2026-10"
+            startDate = "2026-10-01"
         )
         val now = LocalDateTime.of(2026, 12, 6, 10, 0)
 
         assertTrue(RecurringScheduleCalculator.calculatePendingExecutions(rule, now).isEmpty())
         assertNull(RecurringScheduleCalculator.calculateNextTriggerDateTime(rule, now))
-    }
-
-    @Test
-    fun testInitialStartYearMonthWhenDatePassedVsUpcoming() {
-        val now = LocalDateTime.of(2026, 12, 6, 10, 0)
-
-        // Passed today (day 6, 09:00) -> next month when includeCurrentMonthIfPassed = false
-        assertTrue(RecurringScheduleCalculator.isCurrentMonthAlreadyPassed(6, 9, 0, now))
-        assertEquals(
-            YearMonth.of(2027, 1),
-            RecurringScheduleCalculator.calculateInitialStartYearMonth(6, 9, 0, now, includeCurrentMonthIfPassed = false)
-        )
-        // Included when user explicitly opts to record current month
-        assertEquals(
-            YearMonth.of(2026, 12),
-            RecurringScheduleCalculator.calculateInitialStartYearMonth(6, 9, 0, now, includeCurrentMonthIfPassed = true)
-        )
-
-        // Upcoming this month (day 15, 09:00) -> current month regardless of flag
-        assertFalse(RecurringScheduleCalculator.isCurrentMonthAlreadyPassed(15, 9, 0, now))
-        assertEquals(
-            YearMonth.of(2026, 12),
-            RecurringScheduleCalculator.calculateInitialStartYearMonth(15, 9, 0, now, includeCurrentMonthIfPassed = false)
-        )
-    }
-
-    @Test
-    fun testNextTriggerDateTimeAdvancesAfterCurrentMonthPasses() {
-        val rule = sampleRule(dayOfMonth = 6, hourOfDay = 9, minute = 0, startYearMonth = "2026-12")
-        val now = LocalDateTime.of(2026, 12, 6, 9, 1)
-
-        assertEquals(
-            LocalDateTime.of(2027, 1, 6, 9, 0),
-            RecurringScheduleCalculator.calculateNextTriggerDateTime(rule, now)
-        )
     }
 }

@@ -1,5 +1,12 @@
 package org.lumina.ledger.ui.screens.analytics
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -71,6 +79,7 @@ fun AnalyticsScreen(
     }
 
     var selectedViewIndex by remember { mutableIntStateOf(0) } // 0: 综合看板, 1: 分类占比, 2: 趋势曲线
+    var drillDownParentId by remember(currentYearMonth, selectedViewIndex) { mutableStateOf<Long?>(null) }
 
     val summary by repository.getMonthlySummary(currentYearMonth).collectAsState(initial = null)
     val allTransactions by repository.transactions.collectAsState()
@@ -317,7 +326,12 @@ fun AnalyticsScreen(
                     }
                 }
                 1 -> {
-                    // 2. 发光环形分类占比
+                    // 2. 发光环形分类占比 (一级分类汇总 + 点击下钻二级分类)
+                    val activeParent = drillDownParentId?.let { pid ->
+                        s.categoryBreakdowns.find { it.category.id == pid && it.subBreakdowns.isNotEmpty() }
+                    }
+                    val hasAnySubcategories = s.categoryBreakdowns.any { it.subBreakdowns.isNotEmpty() }
+
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -326,18 +340,92 @@ fun AnalyticsScreen(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                text = "支出分类构成占比",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LuminaDonutChart(
-                                breakdowns = s.categoryBreakdowns,
-                                totalExpenseCents = s.totalExpenseCents,
-                                currencySymbol = currencySymbol,
-                                isMasked = isMasked
-                            )
+                            AnimatedContent(
+                                targetState = activeParent,
+                                transitionSpec = {
+                                    if (targetState != null) {
+                                        (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(220))) togetherWith
+                                            (slideOutHorizontally(tween(200)) { -it / 4 } + fadeOut(tween(180)))
+                                    } else {
+                                        (slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(220))) togetherWith
+                                            (slideOutHorizontally(tween(200)) { it / 4 } + fadeOut(tween(180)))
+                                    }
+                                },
+                                label = "CategoryBreakdownLevelTransition"
+                            ) { parentBreakdown ->
+                                Column {
+                                    if (parentBreakdown == null) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "一级分类支出占比",
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            if (hasAnySubcategories) {
+                                                Text(
+                                                    text = "点击含子项查看细分",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        LuminaDonutChart(
+                                            breakdowns = s.categoryBreakdowns,
+                                            totalExpenseCents = s.totalExpenseCents,
+                                            currencySymbol = currencySymbol,
+                                            isMasked = isMasked,
+                                            centerTitle = "总支出",
+                                            onCategoryDrillDown = { clicked ->
+                                                if (clicked.subBreakdowns.isNotEmpty()) {
+                                                    drillDownParentId = clicked.category.id
+                                                }
+                                            }
+                                        )
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "${parentBreakdown.category.name} · 二级分类",
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "占本月总支出 ${String.format(Locale.US, "%.1f%%", parentBreakdown.percentage * 100f)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            TextButton(onClick = { drillDownParentId = null }) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                    contentDescription = "返回一级分类",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("返回一级", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        LuminaDonutChart(
+                                            breakdowns = parentBreakdown.subBreakdowns,
+                                            totalExpenseCents = parentBreakdown.totalCents,
+                                            currencySymbol = currencySymbol,
+                                            isMasked = isMasked,
+                                            centerTitle = parentBreakdown.category.name,
+                                            onCategoryDrillDown = null
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
