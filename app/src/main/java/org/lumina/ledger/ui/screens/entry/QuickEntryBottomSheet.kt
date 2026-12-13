@@ -44,8 +44,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SheetState
@@ -74,6 +72,7 @@ import org.lumina.ledger.model.RecurringFrequency
 import org.lumina.ledger.model.RecurringTransaction
 import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
+import org.lumina.ledger.ui.components.LuminaCompactTextField
 import org.lumina.ledger.ui.components.NumericKeypad
 import org.lumina.ledger.ui.components.evaluateExpression
 import org.lumina.ledger.ui.components.getCategoryIcon
@@ -595,21 +594,15 @@ fun QuickEntryBottomSheet(
             }
 
             // Note Text Field
-            OutlinedTextField(
+            LuminaCompactTextField(
                 value = note,
                 onValueChange = { note = it },
-                placeholder = { Text("添加备注说明…", fontSize = 13.sp) },
+                placeholder = "添加备注说明…",
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
-                    .height(48.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary
-                ),
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
                 shape = RoundedCornerShape(10.dp)
             )
 

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -436,7 +437,7 @@ fun SettingsScreen(
                     label = { Text("JSON 字符串") },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(160.dp),
+                        .heightIn(min = 160.dp),
                     maxLines = 8
                 )
             },

@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,7 +38,9 @@ import java.util.Locale
  */
 class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val refreshDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + refreshDispatcher)
 
     private val _transactionsFlow = MutableStateFlow<List<TransactionRecord>>(emptyList())
     val transactionsFlow: StateFlow<List<TransactionRecord>> = _transactionsFlow.asStateFlow()
@@ -611,15 +614,20 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     fun insertTransaction(record: TransactionRecord): Long {
         val db = writableDatabase
+        var committed = false
+        val id: Long
         db.beginTransaction()
         try {
-            val id = insertTransactionInOpenTx(db, record)
+            id = insertTransactionInOpenTx(db, record)
             db.setTransactionSuccessful()
-            refreshAll()
-            return id
+            committed = true
         } finally {
             db.endTransaction()
         }
+        if (committed) {
+            refreshAll()
+        }
+        return id
     }
 
     private fun insertTransactionInOpenTx(db: SQLiteDatabase, record: TransactionRecord): Long {
@@ -672,6 +680,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     fun deleteTransaction(id: Long) {
         val db = writableDatabase
+        var committed = false
         db.beginTransaction()
         try {
             var record: TransactionRecord? = null
@@ -712,14 +721,18 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
 
             db.setTransactionSuccessful()
-            refreshAll()
+            committed = true
         } finally {
             db.endTransaction()
+        }
+        if (committed) {
+            refreshAll()
         }
     }
 
     fun updateTransaction(record: TransactionRecord) {
         val db = writableDatabase
+        var committed = false
         db.beginTransaction()
         try {
             var oldRecord: TransactionRecord? = null
@@ -805,9 +818,12 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
 
             db.setTransactionSuccessful()
-            refreshAll()
+            committed = true
         } finally {
             db.endTransaction()
+        }
+        if (committed) {
+            refreshAll()
         }
     }
 
@@ -840,14 +856,18 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     fun deleteDebt(debtId: Long) {
         val db = writableDatabase
+        var committed = false
         db.beginTransaction()
         try {
             db.delete(TABLE_DEBT_REPAYMENTS, "$COL_REPAY_DEBT_ID = ?", arrayOf(debtId.toString()))
             db.delete(TABLE_DEBTS, "$COL_DEBT_ID = ?", arrayOf(debtId.toString()))
             db.setTransactionSuccessful()
-            refreshAll()
+            committed = true
         } finally {
             db.endTransaction()
+        }
+        if (committed) {
+            refreshAll()
         }
     }
 
@@ -865,6 +885,8 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         note: String
     ): Long {
         val db = writableDatabase
+        var committed = false
+        val id: Long
         db.beginTransaction()
         try {
             // 1. 扣减负债剩余本金与剩余期数
@@ -920,14 +942,17 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 put(COL_REPAY_NOTE, note)
                 put(COL_REPAY_CREATED_AT, System.currentTimeMillis())
             }
-            val id = db.insert(TABLE_DEBT_REPAYMENTS, null, repayCv)
+            id = db.insert(TABLE_DEBT_REPAYMENTS, null, repayCv)
 
             db.setTransactionSuccessful()
-            refreshAll()
-            return id
+            committed = true
         } finally {
             db.endTransaction()
         }
+        if (committed) {
+            refreshAll()
+        }
+        return id
     }
 
     // --- Accounts & Categories CRUD ---
@@ -1009,6 +1034,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
      */
     fun deleteCategory(categoryId: Long) {
         val db = writableDatabase
+        var committed = false
         db.beginTransaction()
         try {
             var target: CategoryItem? = null
@@ -1063,9 +1089,12 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
 
             db.setTransactionSuccessful()
-            refreshAll()
+            committed = true
         } finally {
             db.endTransaction()
+        }
+        if (committed) {
+            refreshAll()
         }
     }
 
@@ -1112,6 +1141,8 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         scheduledTimestamp: Long
     ): Long? {
         val db = writableDatabase
+        var committed = false
+        var txId: Long? = null
         db.beginTransaction()
         try {
             var rule: RecurringTransaction? = null
@@ -1144,7 +1175,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 tags = targetRule.tags.ifBlank { "周期账" },
                 createdAt = System.currentTimeMillis()
             )
-            val txId = insertTransactionInOpenTx(db, txRecord)
+            txId = insertTransactionInOpenTx(db, txRecord)
 
             val updateCv = ContentValues().apply {
                 put(COL_REC_LAST_EXEC_DATE, occurrenceDate)
@@ -1153,11 +1184,14 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.update(TABLE_RECURRING, updateCv, "$COL_REC_ID = ?", arrayOf(ruleId.toString()))
 
             db.setTransactionSuccessful()
-            refreshAll()
-            return txId
+            committed = true
         } finally {
             db.endTransaction()
         }
+        if (committed) {
+            refreshAll()
+        }
+        return txId
     }
 
     private fun recurringToContentValues(
@@ -1480,8 +1514,9 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     suspend fun importFromJson(jsonString: String): Result<Int> = withContext(Dispatchers.IO) {
         val db = writableDatabase
+        var committed = false
         db.beginTransaction()
-        try {
+        val result = try {
             val root = JSONObject(jsonString)
             val txArr = root.optJSONArray("transactions") ?: JSONArray()
             var importedCount = 0
@@ -1571,13 +1606,17 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
 
             db.setTransactionSuccessful()
-            refreshAll()
+            committed = true
             Result.success(importedCount)
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
             db.endTransaction()
         }
+        if (committed) {
+            refreshAll()
+        }
+        result
     }
 
     companion object {

@@ -51,7 +51,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -86,6 +85,7 @@ import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import org.lumina.ledger.model.formatCategoryDisplayName
 import org.lumina.ledger.ui.components.AmountText
+import org.lumina.ledger.ui.components.LuminaCompactTextField
 import org.lumina.ledger.ui.components.getCategoryIcon
 import org.lumina.ledger.ui.components.parseAmountCents
 import org.lumina.ledger.ui.components.parseColor
@@ -392,10 +392,10 @@ fun LedgerScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                LuminaCompactTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索备注或分类…", fontSize = 13.sp) },
+                    placeholder = "搜索备注或分类…",
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Search,
@@ -405,15 +405,8 @@ fun LedgerScreen(
                         )
                     },
                     singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary
-                    ),
+                    modifier = Modifier.weight(1f),
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                     shape = RoundedCornerShape(12.dp)
                 )
 

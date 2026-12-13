@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1673,13 +1674,14 @@ private fun MonthDayPickerDialog(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(34.dp)
+                                    .heightIn(min = 34.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(
                                         if (isSelected) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                                     )
-                                    .clickable { month = m },
+                                    .clickable { month = m }
+                                    .padding(vertical = 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -1733,7 +1735,7 @@ private fun DayGrid(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
+                                .heightIn(min = 34.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
                                     if (isSelected) MaterialTheme.colorScheme.primary
@@ -1744,7 +1746,8 @@ private fun DayGrid(
                                     color = if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant,
                                     shape = RoundedCornerShape(8.dp)
                                 )
-                                .clickable { onSelectDay(day) },
+                                .clickable { onSelectDay(day) }
+                                .padding(vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
