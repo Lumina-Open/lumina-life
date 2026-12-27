@@ -36,12 +36,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,7 +75,7 @@ fun AnalyticsScreen(
     modifier: Modifier = Modifier
 ) {
     val zoneId = remember { ZoneId.systemDefault() }
-    var currentYearMonth by remember {
+    var currentYearMonth by rememberSaveable {
         mutableStateOf(YearMonth.now(zoneId).toString())
     }
     val parsedYearMonth = remember(currentYearMonth, zoneId) {
@@ -85,20 +86,20 @@ fun AnalyticsScreen(
         }
     }
 
-    var selectedViewIndex by remember { mutableIntStateOf(0) } // 0: 综合看板, 1: 分类占比, 2: 趋势曲线
+    var selectedViewIndex by rememberSaveable { mutableIntStateOf(0) } // 0: 综合看板, 1: 分类占比, 2: 趋势曲线
     var drillDownParentId by remember(currentYearMonth, selectedViewIndex) { mutableStateOf<Long?>(null) }
 
     val summaryFlow = remember(currentYearMonth) {
         repository.getMonthlySummary(currentYearMonth)
     }
-    val summary by summaryFlow.collectAsState(initial = null)
-    val allTransactions by repository.transactions.collectAsState()
+    val summary by summaryFlow.collectAsStateWithLifecycle(initialValue = null)
+    val allTransactions by repository.transactions.collectAsStateWithLifecycle()
 
     // 计算上个月同期支出以得出环比数据 (MoM)
     val prevMonthFlow = remember(parsedYearMonth) {
         repository.getMonthlySummary(parsedYearMonth.minusMonths(1).toString())
     }
-    val prevMonthSummary by prevMonthFlow.collectAsState(initial = null)
+    val prevMonthSummary by prevMonthFlow.collectAsStateWithLifecycle(initialValue = null)
 
     // 以当前所选月份为锚点的近 6 个月收支走势数据（单次遍历）
     val barChartItems = remember(allTransactions, parsedYearMonth, zoneId) {

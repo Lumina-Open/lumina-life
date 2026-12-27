@@ -65,13 +65,13 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -85,8 +85,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.lumina.ledger.core.recurring.RecurringScheduleCalculator
-import org.lumina.ledger.core.recurring.RecurringTransactionScheduler
-import org.lumina.ledger.data.db.LedgerDatabase
 import org.lumina.ledger.data.repository.LedgerRepository
 import org.lumina.ledger.model.AccountItem
 import org.lumina.ledger.model.CategoryItem
@@ -118,7 +116,6 @@ private val SLASH_DATE_FORMATTER: DateTimeFormatter =
 @Composable
 fun RecurringTransactionsScreen(
     repository: LedgerRepository,
-    database: LedgerDatabase,
     currencySymbol: String,
     isMasked: Boolean,
     onBack: () -> Unit,
@@ -128,9 +125,9 @@ fun RecurringTransactionsScreen(
 ) {
     val context = LocalContext.current
 
-    val rules by repository.recurringTransactions.collectAsState()
-    val categories by repository.categories.collectAsState()
-    val accounts by repository.accounts.collectAsState()
+    val rules by repository.recurringTransactions.collectAsStateWithLifecycle()
+    val categories by repository.categories.collectAsStateWithLifecycle()
+    val accounts by repository.accounts.collectAsStateWithLifecycle()
 
     val categoriesMap = remember(categories) { categories.associateBy { it.id } }
     val accountsMap = remember(accounts) { accounts.associateBy { it.id } }
@@ -161,7 +158,7 @@ fun RecurringTransactionsScreen(
                     repository.addRecurringTransaction(savedRule)
                     Toast.makeText(context, "已新增周期账", Toast.LENGTH_SHORT).show()
                 }
-                RecurringTransactionScheduler.triggerAsync(context, database)
+                repository.syncRecurringSchedule(context)
                 showEditorScreen = false
                 editingRule = null
             }
@@ -367,7 +364,7 @@ fun RecurringTransactionsScreen(
                         isMasked = isMasked,
                         onToggleEnabled = { enabled ->
                             repository.setRecurringTransactionEnabled(rule.id, enabled)
-                            RecurringTransactionScheduler.triggerAsync(context, database)
+                            repository.syncRecurringSchedule(context)
                         },
                         onEdit = {
                             editingRule = rule
@@ -398,7 +395,7 @@ fun RecurringTransactionsScreen(
                 TextButton(
                     onClick = {
                         repository.deleteRecurringTransaction(target.id)
-                        RecurringTransactionScheduler.triggerAsync(context, database)
+                        repository.syncRecurringSchedule(context)
                         ruleToDelete = null
                     }
                 ) {

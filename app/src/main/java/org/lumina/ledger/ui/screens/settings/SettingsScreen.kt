@@ -1,9 +1,8 @@
 package org.lumina.ledger.ui.screens.settings
 
-import android.content.Context
-import android.content.Intent
-import android.os.Environment
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +44,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,15 +57,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.lumina.ledger.data.preferences.AppPreferences
 import org.lumina.ledger.data.preferences.AppThemeMode
 import org.lumina.ledger.data.repository.LedgerRepository
 import org.lumina.ledger.ui.components.parseAmountCents
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
@@ -82,17 +81,77 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val currentTheme by preferences.themeModeFlow.collectAsState()
-    val currencyCode by preferences.currencyCodeFlow.collectAsState()
-    val isBiometricEnabled by preferences.biometricEnabledFlow.collectAsState()
-    val isMaskBalance by preferences.maskBalanceFlow.collectAsState()
-    val monthlyBudgetCents by preferences.monthlyBudgetCentsFlow.collectAsState()
-    val quickEntryOnLaunch by preferences.quickEntryOnLaunchFlow.collectAsState()
-    val recurringRules by repository.recurringTransactions.collectAsState()
+    val currentTheme by preferences.themeModeFlow.collectAsStateWithLifecycle()
+    val currencyCode by preferences.currencyCodeFlow.collectAsStateWithLifecycle()
+    val isBiometricEnabled by preferences.biometricEnabledFlow.collectAsStateWithLifecycle()
+    val isMaskBalance by preferences.maskBalanceFlow.collectAsStateWithLifecycle()
+    val monthlyBudgetCents by preferences.monthlyBudgetCentsFlow.collectAsStateWithLifecycle()
+    val quickEntryOnLaunch by preferences.quickEntryOnLaunchFlow.collectAsStateWithLifecycle()
+    val recurringRules by repository.recurringTransactions.collectAsStateWithLifecycle()
     val activeRecurringCount = remember(recurringRules) { recurringRules.count { it.isEnabled } }
-    val allCategories by repository.categories.collectAsState()
+    val allCategories by repository.categories.collectAsStateWithLifecycle()
     val primaryCatCount = remember(allCategories) { allCategories.count { it.parentId == null } }
     val subCatCount = remember(allCategories) { allCategories.count { it.parentId != null } }
+
+    val csvExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: return@withContext Result.failure<Int>(IllegalStateException("无法打开目标文件"))
+                repository.exportToCsv(stream)
+            }
+            result.onSuccess { count ->
+                Toast.makeText(context, "已导出 $count 笔明细 CSV", Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                Toast.makeText(context, "导出失败: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val jsonExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: return@withContext Result.failure<Int>(IllegalStateException("无法打开目标文件"))
+                repository.exportToJson(stream)
+            }
+            result.onSuccess { count ->
+                Toast.makeText(context, "已完整备份（含 $count 笔账单）", Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                Toast.makeText(context, "备份失败: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val jsonImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: throw IllegalStateException("无法读取所选文件")
+                }
+            }
+            val jsonText = readResult.getOrElse { err ->
+                Toast.makeText(context, "读取失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val importRes = repository.importFromJson(jsonText)
+            importRes.onSuccess { count ->
+                Toast.makeText(context, "成功恢复备份（含 $count 笔账单）！", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, "恢复失败: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val (appVersionName, appVersionCode) = remember(context) {
         try {
@@ -215,43 +274,33 @@ fun SettingsScreen(
             SettingsClickItem(
                 icon = Icons.Default.Storage,
                 title = "导出流水为 CSV",
-                subtitle = "导出为 Excel/Numbers 兼容表格至本地存储",
+                subtitle = "通过系统文件选择器保存 Excel/Numbers 兼容表格",
                 onClick = {
-                    scope.launch {
-                        val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-                        val timeStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-                        val file = File(downloadsDir, "lumina_ledger_$timeStr.csv")
-                        val result = repository.exportToCsv(file)
-                        result.onSuccess { count ->
-                            Toast.makeText(context, "已导出 $count 笔明细至: ${file.name}", Toast.LENGTH_LONG).show()
-                        }.onFailure { err ->
-                            Toast.makeText(context, "导出失败: ${err.message}", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    val timeStr = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.US))
+                    csvExportLauncher.launch("lumina_ledger_$timeStr.csv")
                 }
             )
             SettingsClickItem(
                 icon = Icons.Default.Storage,
                 title = "备份本地完整数据 (JSON)",
-                subtitle = "导出账户与账单全量数据用于迁移备份",
+                subtitle = "导出全部账户、分类、账单、负债与周期账",
                 onClick = {
-                    scope.launch {
-                        val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-                        val timeStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-                        val file = File(downloadsDir, "lumina_ledger_backup_$timeStr.json")
-                        val result = repository.exportToJson(file)
-                        result.onSuccess { count ->
-                            Toast.makeText(context, "已备份 $count 笔账目至: ${file.name}", Toast.LENGTH_LONG).show()
-                        }.onFailure { err ->
-                            Toast.makeText(context, "备份失败: ${err.message}", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    val timeStr = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.US))
+                    jsonExportLauncher.launch("lumina_ledger_backup_$timeStr.json")
                 }
             )
             SettingsClickItem(
                 icon = Icons.Default.Storage,
-                title = "从 JSON 恢复数据",
-                subtitle = "将外部备份数据导入恢复",
+                title = "从 JSON 文件恢复数据",
+                subtitle = "选择本地备份文件无损恢复（支持任意大小）",
+                onClick = {
+                    jsonImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                }
+            )
+            SettingsClickItem(
+                icon = Icons.Default.Storage,
+                title = "粘贴 JSON 文本恢复",
+                subtitle = "适合少量数据或快速调试导入",
                 onClick = { showRestoreDialog = true }
             )
         }

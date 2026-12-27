@@ -28,6 +28,7 @@ import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import org.lumina.ledger.model.formatCategoryDisplayName
 import java.io.File
+import java.io.OutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -1605,13 +1606,21 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     suspend fun exportToCsv(destinationFile: File): Result<Int> = withContext(dbDispatcher) {
         try {
+            destinationFile.outputStream().use { exportToCsv(it) }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun exportToCsv(outputStream: OutputStream): Result<Int> = withContext(dbDispatcher) {
+        try {
             val transactions = queryTransactions()
             val accountsMap = queryAccounts().associateBy { it.id }
             val categoriesMap = queryCategories().associateBy { it.id }
             val zoneId = ZoneId.systemDefault()
             val dateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
 
-            destinationFile.bufferedWriter().use { writer ->
+            outputStream.bufferedWriter().use { writer ->
                 writer.write("ID,Type,Amount(Cents),Amount(Formatted),Category,SourceAccount,TargetAccount,Timestamp,DateTime,Note,Tags\n")
                 for (tx in transactions) {
                     val catName = formatCategoryDisplayName(categoriesMap[tx.categoryId], categoriesMap, "Uncategorized")
@@ -1630,6 +1639,14 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     suspend fun exportToJson(destinationFile: File): Result<Int> = withContext(dbDispatcher) {
+        try {
+            destinationFile.outputStream().use { exportToJson(it) }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun exportToJson(outputStream: OutputStream): Result<Int> = withContext(dbDispatcher) {
         try {
             val root = JSONObject()
             root.put("schemaVersion", DB_VERSION)
@@ -1754,7 +1771,9 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
             root.put("recurringTransactions", recurringArr)
 
-            destinationFile.writeText(root.toString(2))
+            outputStream.bufferedWriter().use { writer ->
+                writer.write(root.toString(2))
+            }
             Result.success(txList.size)
         } catch (e: Exception) {
             Result.failure(e)

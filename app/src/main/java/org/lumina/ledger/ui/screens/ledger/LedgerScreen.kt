@@ -64,7 +64,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +80,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import org.lumina.ledger.data.preferences.AppPreferences
+import org.lumina.ledger.data.repository.LedgerRepository
 import org.lumina.ledger.model.AccountItem
 import org.lumina.ledger.model.CategoryItem
 import org.lumina.ledger.model.DailyGroup
@@ -100,27 +104,30 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LedgerScreen(
-    dailyGroups: List<DailyGroup>,
-    allTransactions: List<TransactionRecord>,
-    categories: List<CategoryItem>,
-    accounts: List<AccountItem>,
+    repository: LedgerRepository,
+    preferences: AppPreferences,
     currencySymbol: String,
     isMasked: Boolean,
-    monthlyBudgetCents: Long,
     onToggleMask: () -> Unit,
-    onSetMonthlyBudget: (Long) -> Unit,
     onEditTransaction: (TransactionRecord) -> Unit,
-    onDeleteTransaction: (Long) -> Unit,
     onQuickAdd: () -> Unit,
     onOpenRecurringTransactions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var selectedViewMode by remember { mutableIntStateOf(0) } // 0: 流水明细, 1: 收支日历
+    val dailyGroups by repository.dailyGroups.collectAsStateWithLifecycle()
+    val allTransactions by repository.transactions.collectAsStateWithLifecycle()
+    val categories by repository.categories.collectAsStateWithLifecycle()
+    val accounts by repository.accounts.collectAsStateWithLifecycle()
+    val monthlyBudgetCents by preferences.monthlyBudgetCentsFlow.collectAsStateWithLifecycle()
+    val onSetMonthlyBudget: (Long) -> Unit = { preferences.setMonthlyBudgetCents(it) }
+    val onDeleteTransaction: (Long) -> Unit = { repository.deleteTransaction(it) }
+
+    var selectedViewMode by rememberSaveable { mutableIntStateOf(0) } // 0: 流水明细, 1: 收支日历
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilterType by remember { mutableStateOf<TransactionType?>(null) }
 
     val zoneId = remember { ZoneId.systemDefault() }
-    var currentYearMonth by remember {
+    var currentYearMonth by rememberSaveable {
         mutableStateOf(YearMonth.now(zoneId).toString())
     }
     var monthSlideDirection by remember { mutableIntStateOf(1) }

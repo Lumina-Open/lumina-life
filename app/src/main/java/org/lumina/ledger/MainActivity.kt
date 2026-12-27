@@ -1,17 +1,14 @@
 package org.lumina.ledger
 
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,25 +30,31 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.lumina.ledger.core.recurring.RecurringTransactionScheduler
 import org.lumina.ledger.ui.screens.accounts.AccountsScreen
@@ -72,6 +75,15 @@ enum class LedgerNavigationTab(val title: String, val icon: ImageVector) {
     SETTINGS("设置", Icons.Default.Settings)
 }
 
+private enum class SecondaryOverlay {
+    NONE,
+    MORTGAGE,
+    CATEGORY_MANAGER,
+    RECURRING
+}
+
+private const val BIOMETRIC_RELOCK_TIMEOUT_MS = 60_000L
+
 class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,15 +92,40 @@ class MainActivity : FragmentActivity() {
 
         val app = application as LuminaLedgerApp
         val preferences = app.preferences
-        val repository = app.repository
 
         setContent {
-            val themeMode by preferences.themeModeFlow.collectAsState()
-            val currencySymbol by preferences.currencySymbolFlow.collectAsState()
-            val isMasked by preferences.maskBalanceFlow.collectAsState()
-            val isBiometricEnabled by preferences.biometricEnabledFlow.collectAsState()
+            val themeMode by preferences.themeModeFlow.collectAsStateWithLifecycle()
+            val currencySymbol by preferences.currencySymbolFlow.collectAsStateWithLifecycle()
+            val isMasked by preferences.maskBalanceFlow.collectAsStateWithLifecycle()
+            val isBiometricEnabled by preferences.biometricEnabledFlow.collectAsStateWithLifecycle()
 
-            var isUnlocked by remember { mutableStateOf(!isBiometricEnabled) }
+            var isUnlocked by rememberSaveable { mutableStateOf(!isBiometricEnabled) }
+            var backgroundedAtElapsedMs by rememberSaveable { mutableLongStateOf(0L) }
+            val lifecycleOwner = LocalLifecycleOwner.current
+
+            DisposableEffect(lifecycleOwner, isBiometricEnabled, isUnlocked) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> {
+                            if (isBiometricEnabled && isUnlocked) {
+                                backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+                            }
+                        }
+                        Lifecycle.Event.ON_START -> {
+                            if (isBiometricEnabled &&
+                                backgroundedAtElapsedMs > 0L &&
+                                SystemClock.elapsedRealtime() - backgroundedAtElapsedMs >= BIOMETRIC_RELOCK_TIMEOUT_MS
+                            ) {
+                                isUnlocked = false
+                            }
+                            backgroundedAtElapsedMs = 0L
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
 
             LuminaTheme(themeMode = themeMode) {
                 if (!isUnlocked && isBiometricEnabled) {
@@ -177,162 +214,157 @@ private fun MainLedgerScaffold(
     val repository = app.repository
     val preferences = app.preferences
 
-    val dailyGroups by repository.dailyGroups.collectAsState(initial = emptyList())
-    val allTransactions by repository.transactions.collectAsState()
-    val categories by repository.categories.collectAsState()
-    val accounts by repository.accounts.collectAsState()
-    val monthlyBudgetCents by preferences.monthlyBudgetCentsFlow.collectAsState()
-    val quickEntryOnLaunch by preferences.quickEntryOnLaunchFlow.collectAsState()
+    val quickEntryOnLaunch by preferences.quickEntryOnLaunchFlow.collectAsStateWithLifecycle()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var activeOverlay by rememberSaveable { mutableStateOf(SecondaryOverlay.NONE) }
+    var categoryManagerInitialType by rememberSaveable { mutableStateOf(org.lumina.ledger.model.TransactionType.EXPENSE) }
     var showQuickEntry by remember { mutableStateOf(quickEntryOnLaunch) }
     var editingTransaction by remember { mutableStateOf<org.lumina.ledger.model.TransactionRecord?>(null) }
-    var showMortgageScreen by remember { mutableStateOf(false) }
-    var showRecurringScreen by remember { mutableStateOf(false) }
     var recurringDraft by remember { mutableStateOf<org.lumina.ledger.model.RecurringTransaction?>(null) }
     var openRecurringEditorDirectly by remember { mutableStateOf(false) }
-    var showCategoryManagerScreen by remember { mutableStateOf(false) }
-    var categoryManagerInitialType by remember { mutableStateOf(org.lumina.ledger.model.TransactionType.EXPENSE) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
 
-    if (showMortgageScreen) {
-        MortgageCalculatorScreen(
-            repository = repository,
-            currencySymbol = currencySymbol,
-            onBack = { showMortgageScreen = false }
-        )
-        return
-    }
-
-    if (showCategoryManagerScreen) {
-        CategoryManagerScreen(
-            repository = repository,
-            initialType = categoryManagerInitialType,
-            onBack = { showCategoryManagerScreen = false }
-        )
-        return
-    }
-
-    if (showRecurringScreen) {
-        RecurringTransactionsScreen(
-            repository = repository,
-            database = app.database,
-            currencySymbol = currencySymbol,
-            isMasked = isMasked,
-            initialDraft = recurringDraft,
-            openEditorInitially = openRecurringEditorDirectly,
-            onBack = {
-                showRecurringScreen = false
-                recurringDraft = null
-                openRecurringEditorDirectly = false
-            }
-        )
-        return
-    }
-
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 4.dp
-            ) {
-                LedgerNavigationTab.entries.forEachIndexed { index, tab ->
-                    val isSelected = selectedTab == index
-                    NavigationBarItem(
-                        selected = isSelected,
-                        onClick = { selectedTab = index },
-                        icon = {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.title
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            bottomBar = {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp
+                ) {
+                    LedgerNavigationTab.entries.forEachIndexed { index, tab ->
+                        val isSelected = selectedTab == index
+                        NavigationBarItem(
+                            selected = isSelected,
+                            onClick = { selectedTab = index },
+                            icon = {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = tab.title
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = tab.title,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        },
-                        label = {
-                            Text(
-                                text = tab.title,
-                                fontSize = 12.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    )
+                    }
+                }
+            },
+            floatingActionButton = {
+                if (selectedTab == 0) {
+                    FloatingActionButton(
+                        onClick = { showQuickEntry = true },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shape = CircleShape,
+                        elevation = FloatingActionButtonDefaults.elevation(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Quick Record",
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
             }
-        },
-        floatingActionButton = {
-            if (selectedTab == 0) {
-                FloatingActionButton(
-                    onClick = { showQuickEntry = true },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = CircleShape,
-                    elevation = FloatingActionButtonDefaults.elevation(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "Quick Record",
-                        modifier = Modifier.size(28.dp)
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when (selectedTab) {
+                    0 -> LedgerScreen(
+                        repository = repository,
+                        preferences = preferences,
+                        currencySymbol = currencySymbol,
+                        isMasked = isMasked,
+                        onToggleMask = onToggleMask,
+                        onEditTransaction = { tx ->
+                            editingTransaction = tx
+                            showQuickEntry = true
+                        },
+                        onQuickAdd = {
+                            editingTransaction = null
+                            showQuickEntry = true
+                        },
+                        onOpenRecurringTransactions = { activeOverlay = SecondaryOverlay.RECURRING }
+                    )
+                    1 -> AnalyticsScreen(
+                        repository = repository,
+                        currencySymbol = currencySymbol,
+                        isMasked = isMasked
+                    )
+                    2 -> AccountsScreen(
+                        repository = repository,
+                        currencySymbol = currencySymbol,
+                        isMasked = isMasked,
+                        onOpenMortgageCalculator = { activeOverlay = SecondaryOverlay.MORTGAGE }
+                    )
+                    3 -> SettingsScreen(
+                        preferences = preferences,
+                        repository = repository,
+                        onOpenMortgageCalculator = { activeOverlay = SecondaryOverlay.MORTGAGE },
+                        onOpenRecurringTransactions = { activeOverlay = SecondaryOverlay.RECURRING },
+                        onOpenCategoryManager = {
+                            categoryManagerInitialType = org.lumina.ledger.model.TransactionType.EXPENSE
+                            activeOverlay = SecondaryOverlay.CATEGORY_MANAGER
+                        }
                     )
                 }
             }
         }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            when (selectedTab) {
-                0 -> LedgerScreen(
-                    dailyGroups = dailyGroups,
-                    allTransactions = allTransactions,
-                    categories = categories,
-                    accounts = accounts,
-                    currencySymbol = currencySymbol,
-                    isMasked = isMasked,
-                    monthlyBudgetCents = monthlyBudgetCents,
-                    onToggleMask = onToggleMask,
-                    onSetMonthlyBudget = { preferences.setMonthlyBudgetCents(it) },
-                    onEditTransaction = { tx ->
-                        editingTransaction = tx
-                        showQuickEntry = true
-                    },
-                    onDeleteTransaction = { id ->
-                        repository.deleteTransaction(id)
-                    },
-                    onQuickAdd = {
-                        editingTransaction = null
-                        showQuickEntry = true
-                    },
-                    onOpenRecurringTransactions = { showRecurringScreen = true }
-                )
-                1 -> AnalyticsScreen(
+
+        // Overlay secondary screens above Scaffold so returning preserves Ledger scroll & month state
+        when (activeOverlay) {
+            SecondaryOverlay.NONE -> Unit
+            SecondaryOverlay.MORTGAGE -> Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                MortgageCalculatorScreen(
                     repository = repository,
                     currencySymbol = currencySymbol,
-                    isMasked = isMasked
+                    onBack = { activeOverlay = SecondaryOverlay.NONE }
                 )
-                2 -> AccountsScreen(
+            }
+            SecondaryOverlay.CATEGORY_MANAGER -> Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                CategoryManagerScreen(
+                    repository = repository,
+                    initialType = categoryManagerInitialType,
+                    onBack = { activeOverlay = SecondaryOverlay.NONE }
+                )
+            }
+            SecondaryOverlay.RECURRING -> Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                RecurringTransactionsScreen(
                     repository = repository,
                     currencySymbol = currencySymbol,
                     isMasked = isMasked,
-                    onOpenMortgageCalculator = { showMortgageScreen = true }
-                )
-                3 -> SettingsScreen(
-                    preferences = preferences,
-                    repository = repository,
-                    onOpenMortgageCalculator = { showMortgageScreen = true },
-                    onOpenRecurringTransactions = { showRecurringScreen = true },
-                    onOpenCategoryManager = {
-                        categoryManagerInitialType = org.lumina.ledger.model.TransactionType.EXPENSE
-                        showCategoryManagerScreen = true
+                    initialDraft = recurringDraft,
+                    openEditorInitially = openRecurringEditorDirectly,
+                    onBack = {
+                        activeOverlay = SecondaryOverlay.NONE
+                        recurringDraft = null
+                        openRecurringEditorDirectly = false
                     }
                 )
             }
@@ -340,6 +372,8 @@ private fun MainLedgerScaffold(
     }
 
     if (showQuickEntry) {
+        val categories by repository.categories.collectAsStateWithLifecycle()
+        val accounts by repository.accounts.collectAsStateWithLifecycle()
         QuickEntryBottomSheet(
             sheetState = sheetState,
             categories = categories,
@@ -367,7 +401,7 @@ private fun MainLedgerScaffold(
                 scope.launch { sheetState.hide() }.invokeOnCompletion {
                     showQuickEntry = false
                     editingTransaction = null
-                    showRecurringScreen = true
+                    activeOverlay = SecondaryOverlay.RECURRING
                 }
             },
             onOpenCategoryManager = { txType ->
@@ -379,7 +413,7 @@ private fun MainLedgerScaffold(
                 scope.launch { sheetState.hide() }.invokeOnCompletion {
                     showQuickEntry = false
                     editingTransaction = null
-                    showCategoryManagerScreen = true
+                    activeOverlay = SecondaryOverlay.CATEGORY_MANAGER
                 }
             }
         )

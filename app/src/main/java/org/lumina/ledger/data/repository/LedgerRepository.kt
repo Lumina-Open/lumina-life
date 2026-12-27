@@ -1,9 +1,17 @@
 package org.lumina.ledger.data.repository
 
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import org.lumina.ledger.core.recurring.RecurringTransactionScheduler
 import org.lumina.ledger.data.db.LedgerDatabase
 import org.lumina.ledger.model.AccountItem
 import org.lumina.ledger.model.AccountType
@@ -19,6 +27,7 @@ import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import org.lumina.ledger.model.formatCategoryDisplayName
 import java.io.File
+import java.io.OutputStream
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
@@ -27,6 +36,8 @@ import java.util.Locale
 
 class LedgerRepository(private val database: LedgerDatabase) {
 
+    private val computeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     val transactions: StateFlow<List<TransactionRecord>> = database.transactionsFlow
     val accounts: StateFlow<List<AccountItem>> = database.accountsFlow
     val categories: StateFlow<List<CategoryItem>> = database.categoriesFlow
@@ -34,8 +45,8 @@ class LedgerRepository(private val database: LedgerDatabase) {
     val repayments: StateFlow<List<DebtRepaymentRecord>> = database.repaymentsFlow
     val recurringTransactions: StateFlow<List<RecurringTransaction>> = database.recurringTransactionsFlow
 
-    // Group transactions by date
-    val dailyGroups: Flow<List<DailyGroup>> = transactions.map { txList ->
+    // Group transactions by date (computed off Main thread & shared across collectors)
+    val dailyGroups: StateFlow<List<DailyGroup>> = transactions.map { txList ->
         val zoneId = ZoneId.systemDefault()
         val dayOfWeekFormatter = DateTimeFormatter.ofPattern("EEEE", Locale.getDefault())
 
@@ -59,9 +70,11 @@ class LedgerRepository(private val database: LedgerDatabase) {
             )
         }
     }
+        .flowOn(Dispatchers.Default)
+        .stateIn(computeScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // 综合净资产计算：总资产(正向资金) - 总负债(信用卡欠款 + 房贷等所有长期负债)
-    val netAssetsSummary: Flow<Triple<Long, Long, Long>> = combine(accounts, debts) { accList, debtList ->
+    val netAssetsSummary: StateFlow<Triple<Long, Long, Long>> = combine(accounts, debts) { accList, debtList ->
         var totalAssets = 0L
         var accountLiabilities = 0L
 
@@ -80,9 +93,11 @@ class LedgerRepository(private val database: LedgerDatabase) {
 
         Triple(netWorth, totalAssets, grandTotalLiabilities)
     }
+        .flowOn(Dispatchers.Default)
+        .stateIn(computeScope, SharingStarted.WhileSubscribed(5_000), Triple(0L, 0L, 0L))
 
     // 负债看板专用指标
-    val debtOverview: Flow<Triple<Long, Long, Float>> = combine(accounts, debts) { accList, debtList ->
+    val debtOverview: StateFlow<Triple<Long, Long, Float>> = combine(accounts, debts) { accList, debtList ->
         val totalRemainingDebt = debtList.sumOf { it.remainingPrincipalCents }
         val monthlyDueTotal = debtList.sumOf { it.monthlyPaymentCents }
 
@@ -93,6 +108,8 @@ class LedgerRepository(private val database: LedgerDatabase) {
 
         Triple(totalRemainingDebt, monthlyDueTotal, debtToAssetRatio)
     }
+        .flowOn(Dispatchers.Default)
+        .stateIn(computeScope, SharingStarted.WhileSubscribed(5_000), Triple(0L, 0L, 0f))
 
     fun getMonthlySummary(yearMonth: String): Flow<MonthlySummary> {
         return combine(transactions, categories) { txList, catList ->
@@ -357,9 +374,17 @@ class LedgerRepository(private val database: LedgerDatabase) {
         database.enqueueWrite { database.insertTransaction(record) }
     }
 
+    fun syncRecurringSchedule(context: Context) {
+        RecurringTransactionScheduler.triggerAsync(context, database)
+    }
+
     suspend fun exportToCsv(file: File): Result<Int> = database.exportToCsv(file)
 
+    suspend fun exportToCsv(outputStream: OutputStream): Result<Int> = database.exportToCsv(outputStream)
+
     suspend fun exportToJson(file: File): Result<Int> = database.exportToJson(file)
+
+    suspend fun exportToJson(outputStream: OutputStream): Result<Int> = database.exportToJson(outputStream)
 
     suspend fun importFromJson(jsonString: String): Result<Int> = database.importFromJson(jsonString)
 }

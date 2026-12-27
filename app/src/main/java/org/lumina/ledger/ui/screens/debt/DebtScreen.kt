@@ -40,12 +40,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,9 +72,9 @@ fun DebtScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val debts by repository.debts.collectAsState()
-    val accounts by repository.accounts.collectAsState()
-    val debtOverview by repository.debtOverview.collectAsState(initial = Triple(0L, 0L, 0f))
+    val debts by repository.debts.collectAsStateWithLifecycle()
+    val accounts by repository.accounts.collectAsStateWithLifecycle()
+    val debtOverview by repository.debtOverview.collectAsStateWithLifecycle()
     val (totalRemainingDebt, monthlyDueTotal, debtToAssetRatio) = debtOverview
 
     var showAddDebtDialog by remember { mutableStateOf(false) }
