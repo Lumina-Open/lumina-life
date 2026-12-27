@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -184,17 +185,26 @@ fun AccountsScreen(
     val listState = rememberLazyListState()
     var orderedAccounts by remember { mutableStateOf(accounts) }
     var draggingAccountId by remember { mutableStateOf<Long?>(null) }
+    var pendingOrderIds by remember { mutableStateOf<List<Long>?>(null) }
     var draggingOffsetY by remember { mutableFloatStateOf(0f) }
     var dragOrderChanged by remember { mutableStateOf(false) }
 
-    LaunchedEffect(accounts, draggingAccountId) {
-        if (draggingAccountId == null) {
+    LaunchedEffect(accounts, draggingAccountId, pendingOrderIds) {
+        if (draggingAccountId != null) return@LaunchedEffect
+        val pending = pendingOrderIds
+        if (pending != null) {
+            if (accounts.map { it.id } == pending || accounts.size != pending.size) {
+                orderedAccounts = accounts
+                pendingOrderIds = null
+            }
+        } else {
             orderedAccounts = accounts
         }
     }
 
     fun onStartDrag(accountId: Long) {
         revealedAccountId = null
+        pendingOrderIds = null
         draggingAccountId = accountId
         draggingOffsetY = 0f
         dragOrderChanged = false
@@ -249,6 +259,9 @@ fun AccountsScreen(
         if (draggingAccountId == null) return
         val shouldPersist = dragOrderChanged
         val finalIds = orderedAccounts.map { it.id }
+        if (shouldPersist) {
+            pendingOrderIds = finalIds
+        }
         draggingAccountId = null
         draggingOffsetY = 0f
         dragOrderChanged = false
@@ -600,7 +613,9 @@ fun AccountsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("转出账户 (From)", style = MaterialTheme.typography.labelSmall)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         accounts.forEach { acc ->
@@ -626,7 +641,9 @@ fun AccountsScreen(
 
                     Text("转入账户 (To)", style = MaterialTheme.typography.labelSmall)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         accounts.forEach { acc ->

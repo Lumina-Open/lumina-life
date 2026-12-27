@@ -22,6 +22,13 @@ import org.lumina.ledger.ui.screens.accounts.countRelatedTransactions
 import org.lumina.ledger.ui.screens.accounts.formatAccountBalanceForInput
 import org.lumina.ledger.ui.screens.accounts.moveListItem
 import org.lumina.ledger.ui.screens.accounts.parseSignedBalanceCents
+import org.lumina.ledger.ui.screens.entry.localTimestampToUtcDatePickerMillis
+import org.lumina.ledger.ui.screens.entry.utcDatePickerMillisToLocalTimestamp
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
 
 class LedgerUnitTest {
 
@@ -285,5 +292,38 @@ class LedgerUnitTest {
         assertEquals(1, countRelatedTransactions(txs, 1L))
         assertEquals(1, countRelatedTransactions(txs, 3L))
         assertEquals(0, countRelatedTransactions(txs, 99L))
+    }
+
+    @Test
+    fun testUtcDatePickerConversionPreservesLocalDateAcrossTimezones() {
+        // Asia/Shanghai (UTC+8) early morning 01:30 -> UTC is still the previous day
+        val shanghaiZone = ZoneId.of("Asia/Shanghai")
+        val shanghaiLocal = LocalDateTime.of(2026, 12, 27, 1, 30)
+        val shanghaiMillis = shanghaiLocal.atZone(shanghaiZone).toInstant().toEpochMilli()
+        val shanghaiPickerUtc = localTimestampToUtcDatePickerMillis(shanghaiMillis, shanghaiZone)
+        val shanghaiRoundTrip = utcDatePickerMillisToLocalTimestamp(
+            utcPickerMillis = shanghaiPickerUtc,
+            preserveTime = LocalTime.of(1, 30),
+            zoneId = shanghaiZone
+        )
+        assertEquals(
+            LocalDate.of(2026, 12, 27),
+            Instant.ofEpochMilli(shanghaiRoundTrip).atZone(shanghaiZone).toLocalDate()
+        )
+
+        // America/Los_Angeles (UTC-8) late night 22:30 -> UTC is already the next day
+        val laZone = ZoneId.of("America/Los_Angeles")
+        val laLocal = LocalDateTime.of(2026, 12, 27, 22, 30)
+        val laMillis = laLocal.atZone(laZone).toInstant().toEpochMilli()
+        val laPickerUtc = localTimestampToUtcDatePickerMillis(laMillis, laZone)
+        val laRoundTrip = utcDatePickerMillisToLocalTimestamp(
+            utcPickerMillis = laPickerUtc,
+            preserveTime = LocalTime.of(22, 30),
+            zoneId = laZone
+        )
+        assertEquals(
+            LocalDate.of(2026, 12, 27),
+            Instant.ofEpochMilli(laRoundTrip).atZone(laZone).toLocalDate()
+        )
     }
 }

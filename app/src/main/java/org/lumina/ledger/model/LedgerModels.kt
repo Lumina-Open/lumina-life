@@ -1,5 +1,7 @@
 package org.lumina.ledger.model
 
+import androidx.compose.runtime.Immutable
+
 enum class TransactionType {
     EXPENSE,
     INCOME,
@@ -14,6 +16,7 @@ enum class AccountType {
     INVESTMENT
 }
 
+@Immutable
 data class TransactionRecord(
     val id: Long = 0,
     val type: TransactionType,
@@ -27,6 +30,7 @@ data class TransactionRecord(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 data class CategoryItem(
     val id: Long = 0,
     val name: String,
@@ -48,6 +52,7 @@ fun formatCategoryDisplayName(
     return if (parent != null) "${parent.name} · ${category.name}" else category.name
 }
 
+@Immutable
 data class AccountItem(
     val id: Long = 0,
     val name: String,
@@ -59,6 +64,7 @@ data class AccountItem(
     val sortOrder: Int = 0
 )
 
+@Immutable
 data class DailyGroup(
     val dateEpochDay: Long, // LocalDate.toEpochDay()
     val dateString: String, // e.g. "2026-10-23"
@@ -68,6 +74,7 @@ data class DailyGroup(
     val transactions: List<TransactionRecord>
 )
 
+@Immutable
 data class CategoryBreakdown(
     val category: CategoryItem,
     val totalCents: Long,
@@ -76,6 +83,7 @@ data class CategoryBreakdown(
     val subBreakdowns: List<CategoryBreakdown> = emptyList()
 )
 
+@Immutable
 data class MonthlySummary(
     val yearMonth: String, // "YYYY-MM"
     val totalExpenseCents: Long,
@@ -84,6 +92,7 @@ data class MonthlySummary(
     val categoryBreakdowns: List<CategoryBreakdown>
 )
 
+@Immutable
 data class BudgetStatus(
     val totalBudgetCents: Long,
     val spentCents: Long,
@@ -98,6 +107,7 @@ enum class RecurringFrequency {
     YEARLY
 }
 
+@Immutable
 data class RecurringTransaction(
     val id: Long = 0,
     val name: String,

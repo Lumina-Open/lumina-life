@@ -571,6 +571,57 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
+    private fun refreshAccounts() {
+        scope.launch {
+            _accountsFlow.value = queryAccounts()
+        }
+    }
+
+    private fun refreshCategories() {
+        scope.launch {
+            _categoriesFlow.value = queryCategories()
+        }
+    }
+
+    private fun refreshTransactionsAndAccounts() {
+        scope.launch {
+            val accounts = queryAccounts()
+            val transactions = queryTransactions()
+            _accountsFlow.value = accounts
+            _transactionsFlow.value = transactions
+        }
+    }
+
+    private fun refreshDebtsAndLedger() {
+        scope.launch {
+            val accounts = queryAccounts()
+            val transactions = queryTransactions()
+            val debts = queryDebts()
+            val repayments = queryRepayments()
+            _accountsFlow.value = accounts
+            _transactionsFlow.value = transactions
+            _debtsFlow.value = debts
+            _repaymentsFlow.value = repayments
+        }
+    }
+
+    private fun refreshRecurring() {
+        scope.launch {
+            _recurringTransactionsFlow.value = queryRecurringTransactions()
+        }
+    }
+
+    private fun refreshRecurringAndLedger() {
+        scope.launch {
+            val accounts = queryAccounts()
+            val transactions = queryTransactions()
+            val recurring = queryRecurringTransactions()
+            _accountsFlow.value = accounts
+            _transactionsFlow.value = transactions
+            _recurringTransactionsFlow.value = recurring
+        }
+    }
+
     private fun queryAccounts(): List<AccountItem> {
         val list = mutableListOf<AccountItem>()
         val db = readableDatabase
@@ -655,7 +706,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.endTransaction()
         }
         if (committed) {
-            refreshAll()
+            refreshTransactionsAndAccounts()
         }
         return id
     }
@@ -756,7 +807,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.endTransaction()
         }
         if (committed) {
-            refreshAll()
+            refreshTransactionsAndAccounts()
         }
     }
 
@@ -853,7 +904,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.endTransaction()
         }
         if (committed) {
-            refreshAll()
+            refreshTransactionsAndAccounts()
         }
     }
 
@@ -880,7 +931,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put(COL_DEBT_CREATED_AT, debt.createdAt)
         }
         val id = db.insert(TABLE_DEBTS, null, cv)
-        refreshAll()
+        refreshDebtsAndLedger()
         return id
     }
 
@@ -897,7 +948,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.endTransaction()
         }
         if (committed) {
-            refreshAll()
+            refreshDebtsAndLedger()
         }
     }
 
@@ -980,7 +1031,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.endTransaction()
         }
         if (committed) {
-            refreshAll()
+            refreshDebtsAndLedger()
         }
         return id
     }
@@ -1012,7 +1063,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put(COL_ACC_SORT, nextSortOrder)
         }
         val id = db.insert(TABLE_ACCOUNTS, null, cv)
-        refreshAll()
+        refreshAccounts()
         return id
     }
 
@@ -1035,7 +1086,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put(COL_ACC_EXCLUDED, if (isExcluded) 1 else 0)
         }
         db.update(TABLE_ACCOUNTS, cv, "$COL_ACC_ID = ?", arrayOf(id.toString()))
-        refreshAll()
+        refreshAccounts()
     }
 
     fun updateAccountSortOrders(orderedAccountIds: List<Long>) {
@@ -1054,7 +1105,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.endTransaction()
         }
         if (committed) {
-            refreshAll()
+            refreshAccounts()
         }
     }
 
@@ -1162,7 +1213,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
         }
         val id = db.insert(TABLE_CATEGORIES, null, cv)
-        refreshAll()
+        refreshCategories()
         return id
     }
 
@@ -1181,7 +1232,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
         }
         db.update(TABLE_CATEGORIES, cv, "$COL_CAT_ID = ?", arrayOf(category.id.toString()))
-        refreshAll()
+        refreshCategories()
     }
 
     /**
@@ -1260,7 +1311,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val db = writableDatabase
         val cv = recurringToContentValues(rule, includeLastExecuted = true, includeCreatedAt = true)
         val id = db.insert(TABLE_RECURRING, null, cv)
-        refreshAll()
+        refreshRecurring()
         return id
     }
 
@@ -1268,7 +1319,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val db = writableDatabase
         val cv = recurringToContentValues(rule, includeLastExecuted = true, includeCreatedAt = false)
         db.update(TABLE_RECURRING, cv, "$COL_REC_ID = ?", arrayOf(rule.id.toString()))
-        refreshAll()
+        refreshRecurring()
     }
 
     fun setRecurringTransactionEnabled(id: Long, enabled: Boolean) {
@@ -1277,13 +1328,13 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put(COL_REC_ENABLED, if (enabled) 1 else 0)
         }
         db.update(TABLE_RECURRING, cv, "$COL_REC_ID = ?", arrayOf(id.toString()))
-        refreshAll()
+        refreshRecurring()
     }
 
     fun deleteRecurringTransaction(id: Long) {
         val db = writableDatabase
         db.delete(TABLE_RECURRING, "$COL_REC_ID = ?", arrayOf(id.toString()))
-        refreshAll()
+        refreshRecurring()
     }
 
     /**
@@ -1345,7 +1396,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.endTransaction()
         }
         if (committed) {
-            refreshAll()
+            refreshRecurringAndLedger()
         }
         return txId
     }

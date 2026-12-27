@@ -19,9 +19,10 @@ import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import org.lumina.ledger.model.formatCategoryDisplayName
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 class LedgerRepository(private val database: LedgerDatabase) {
@@ -35,28 +36,23 @@ class LedgerRepository(private val database: LedgerDatabase) {
 
     // Group transactions by date
     val dailyGroups: Flow<List<DailyGroup>> = transactions.map { txList ->
-        val sdfDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-        val sdfDayOfWeek = SimpleDateFormat("EEEE", Locale.getDefault())
-        val cal = Calendar.getInstance()
+        val zoneId = ZoneId.systemDefault()
+        val dayOfWeekFormatter = DateTimeFormatter.ofPattern("EEEE", Locale.getDefault())
 
         txList.groupBy { tx ->
-            sdfDate.format(Date(tx.timestamp))
-        }.map { (dateStr, groupTxList) ->
+            Instant.ofEpochMilli(tx.timestamp).atZone(zoneId).toLocalDate()
+        }.map { (localDate, groupTxList) ->
             var dayExpense = 0L
             var dayIncome = 0L
             for (tx in groupTxList) {
                 if (tx.type == TransactionType.EXPENSE) dayExpense += tx.amountCents
                 if (tx.type == TransactionType.INCOME) dayIncome += tx.amountCents
             }
-            val firstTimestamp = groupTxList.firstOrNull()?.timestamp ?: System.currentTimeMillis()
-            cal.timeInMillis = firstTimestamp
-            val dayOfWeek = sdfDayOfWeek.format(Date(firstTimestamp))
-            val epochDay = firstTimestamp / (1000 * 60 * 60 * 24)
 
             DailyGroup(
-                dateEpochDay = epochDay,
-                dateString = dateStr,
-                dayOfWeek = dayOfWeek,
+                dateEpochDay = localDate.toEpochDay(),
+                dateString = localDate.format(DateTimeFormatter.ISO_LOCAL_DATE),
+                dayOfWeek = localDate.format(dayOfWeekFormatter),
                 totalExpenseCents = dayExpense,
                 totalIncomeCents = dayIncome,
                 transactions = groupTxList
@@ -100,9 +96,14 @@ class LedgerRepository(private val database: LedgerDatabase) {
 
     fun getMonthlySummary(yearMonth: String): Flow<MonthlySummary> {
         return combine(transactions, categories) { txList, catList ->
-            val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
+            val zoneId = ZoneId.systemDefault()
+            val targetYm = try {
+                YearMonth.parse(yearMonth)
+            } catch (_: Exception) {
+                YearMonth.now(zoneId)
+            }
             val filtered = txList.filter { tx ->
-                sdf.format(Date(tx.timestamp)) == yearMonth
+                YearMonth.from(Instant.ofEpochMilli(tx.timestamp).atZone(zoneId)) == targetYm
             }
 
             var totalExpense = 0L

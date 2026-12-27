@@ -60,9 +60,10 @@ import org.lumina.ledger.ui.components.LuminaHealthScorecard
 import org.lumina.ledger.ui.components.TrendDataPoint
 import org.lumina.ledger.ui.theme.LuminaExpense
 import org.lumina.ledger.ui.theme.LuminaIncome
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
@@ -72,91 +73,84 @@ fun AnalyticsScreen(
     isMasked: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val cal = remember { Calendar.getInstance() }
+    val zoneId = remember { ZoneId.systemDefault() }
     var currentYearMonth by remember {
-        val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
-        mutableStateOf(sdf.format(Date()))
+        mutableStateOf(YearMonth.now(zoneId).toString())
+    }
+    val parsedYearMonth = remember(currentYearMonth, zoneId) {
+        try {
+            YearMonth.parse(currentYearMonth)
+        } catch (_: Exception) {
+            YearMonth.now(zoneId)
+        }
     }
 
     var selectedViewIndex by remember { mutableIntStateOf(0) } // 0: 综合看板, 1: 分类占比, 2: 趋势曲线
     var drillDownParentId by remember(currentYearMonth, selectedViewIndex) { mutableStateOf<Long?>(null) }
 
-    val summary by repository.getMonthlySummary(currentYearMonth).collectAsState(initial = null)
+    val summaryFlow = remember(currentYearMonth) {
+        repository.getMonthlySummary(currentYearMonth)
+    }
+    val summary by summaryFlow.collectAsState(initial = null)
     val allTransactions by repository.transactions.collectAsState()
 
     // 计算上个月同期支出以得出环比数据 (MoM)
-    val prevMonthSummary by remember(currentYearMonth) {
-        val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
-        val tempCal = Calendar.getInstance()
-        try {
-            tempCal.time = sdf.parse(currentYearMonth) ?: Date()
-            tempCal.add(Calendar.MONTH, -1)
-            val prevKey = sdf.format(tempCal.time)
-            repository.getMonthlySummary(prevKey)
-        } catch (_: Exception) {
-            repository.getMonthlySummary(currentYearMonth)
-        }
-    }.collectAsState(initial = null)
+    val prevMonthFlow = remember(parsedYearMonth) {
+        repository.getMonthlySummary(parsedYearMonth.minusMonths(1).toString())
+    }
+    val prevMonthSummary by prevMonthFlow.collectAsState(initial = null)
 
-    // 6 个月收支走势数据
-    val barChartItems = remember(allTransactions, currentYearMonth) {
-        val sdfMonth = SimpleDateFormat("yyyy-MM", Locale.getDefault())
-        val sdfDisplay = SimpleDateFormat("M月", Locale.getDefault())
-        val result = mutableListOf<BarChartItem>()
-        val tempCal = Calendar.getInstance()
-
-        for (i in 5 downTo 0) {
-            tempCal.time = Date()
-            tempCal.add(Calendar.MONTH, -i)
-            val monthKey = sdfMonth.format(tempCal.time)
-            val displayLabel = sdfDisplay.format(tempCal.time)
-
-            var inc = 0L
-            var exp = 0L
-            for (tx in allTransactions) {
-                if (sdfMonth.format(Date(tx.timestamp)) == monthKey) {
-                    if (tx.type == TransactionType.INCOME) inc += tx.amountCents
-                    if (tx.type == TransactionType.EXPENSE) exp += tx.amountCents
-                }
+    // 以当前所选月份为锚点的近 6 个月收支走势数据（单次遍历）
+    val barChartItems = remember(allTransactions, parsedYearMonth, zoneId) {
+        val displayFormatter = DateTimeFormatter.ofPattern("M月", Locale.getDefault())
+        val monthIncomeMap = mutableMapOf<YearMonth, Long>()
+        val monthExpenseMap = mutableMapOf<YearMonth, Long>()
+        for (tx in allTransactions) {
+            val ym = YearMonth.from(Instant.ofEpochMilli(tx.timestamp).atZone(zoneId))
+            when (tx.type) {
+                TransactionType.INCOME -> monthIncomeMap[ym] = (monthIncomeMap[ym] ?: 0L) + tx.amountCents
+                TransactionType.EXPENSE -> monthExpenseMap[ym] = (monthExpenseMap[ym] ?: 0L) + tx.amountCents
+                TransactionType.TRANSFER -> Unit
             }
-            result.add(BarChartItem(displayLabel, inc, exp))
         }
-        result
+        (5 downTo 0).map { offset ->
+            val ym = parsedYearMonth.minusMonths(offset.toLong())
+            BarChartItem(
+                label = ym.format(displayFormatter),
+                incomeCents = monthIncomeMap[ym] ?: 0L,
+                expenseCents = monthExpenseMap[ym] ?: 0L
+            )
+        }
     }
 
-    // 当月每日累计现金流趋势折线点 (Bézier points)
-    val trendPoints = remember(allTransactions, currentYearMonth) {
-        val sdfMonth = SimpleDateFormat("yyyy-MM", Locale.getDefault())
-        val sdfDay = SimpleDateFormat("d号", Locale.getDefault())
-        val currentTxs = allTransactions.filter { sdfMonth.format(Date(it.timestamp)) == currentYearMonth }
-            .sortedBy { it.timestamp }
+    // 当月每日支出趋势折线点 (Bézier points)
+    val trendPoints = remember(allTransactions, parsedYearMonth, zoneId) {
+        val dailyExpenseMap = sortedMapOf<Int, Long>()
+        for (tx in allTransactions) {
+            if (tx.type != TransactionType.EXPENSE) continue
+            val localDate = Instant.ofEpochMilli(tx.timestamp).atZone(zoneId).toLocalDate()
+            if (YearMonth.from(localDate) == parsedYearMonth) {
+                val day = localDate.dayOfMonth
+                dailyExpenseMap[day] = (dailyExpenseMap[day] ?: 0L) + tx.amountCents
+            }
+        }
 
-        if (currentTxs.isEmpty()) {
-            listOf(TrendDataPoint("1号", 0L), TrendDataPoint("15号", 0L), TrendDataPoint("30号", 0L))
-        } else {
-            val dailyMap = mutableMapOf<String, Long>()
-            for (tx in currentTxs) {
-                val d = sdfDay.format(Date(tx.timestamp))
-                if (tx.type == TransactionType.EXPENSE) {
-                    dailyMap[d] = (dailyMap[d] ?: 0L) + tx.amountCents
-                }
-            }
-            if (dailyMap.size < 2) {
-                listOf(TrendDataPoint("月初", 0L), TrendDataPoint("当前", currentTxs.sumOf { it.amountCents }))
-            } else {
-                dailyMap.map { (day, amt) -> TrendDataPoint(day, amt) }
-            }
+        when {
+            dailyExpenseMap.isEmpty() -> listOf(
+                TrendDataPoint("1号", 0L),
+                TrendDataPoint("15号", 0L),
+                TrendDataPoint("30号", 0L)
+            )
+            dailyExpenseMap.size < 2 -> listOf(
+                TrendDataPoint("月初", 0L),
+                TrendDataPoint("${dailyExpenseMap.firstKey()}号", dailyExpenseMap.values.sum())
+            )
+            else -> dailyExpenseMap.map { (day, amt) -> TrendDataPoint("${day}号", amt) }
         }
     }
 
     fun shiftMonth(delta: Int) {
-        val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
-        try {
-            val d = sdf.parse(currentYearMonth) ?: Date()
-            cal.time = d
-            cal.add(Calendar.MONTH, delta)
-            currentYearMonth = sdf.format(cal.time)
-        } catch (_: Exception) {}
+        currentYearMonth = parsedYearMonth.plusMonths(delta.toLong()).toString()
     }
 
     Column(

@@ -63,9 +63,11 @@ import org.lumina.ledger.ui.components.parseColor
 import org.lumina.ledger.ui.theme.LuminaExpense
 import org.lumina.ledger.ui.theme.LuminaIncome
 import org.lumina.ledger.ui.theme.LuminaTransfer
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
@@ -81,29 +83,27 @@ fun LedgerCalendarView(
     onShiftMonth: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val sdfMonth = SimpleDateFormat("yyyy-MM", Locale.getDefault())
-    val sdfDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-    val cal = remember(currentYearMonth) {
-        Calendar.getInstance().apply {
-            time = sdfMonth.parse(currentYearMonth) ?: Date()
-            set(Calendar.DAY_OF_MONTH, 1)
+    val zoneId = remember { ZoneId.systemDefault() }
+    val yearMonth = remember(currentYearMonth) {
+        try {
+            YearMonth.parse(currentYearMonth)
+        } catch (_: Exception) {
+            YearMonth.now(zoneId)
         }
     }
 
-    val daysInMonth = remember(currentYearMonth) {
-        cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    val daysInMonth = remember(yearMonth) {
+        yearMonth.lengthOfMonth()
     }
 
-    // 1 (Sunday) to 7 (Saturday) in Java Calendar
-    val firstDayOfWeek = remember(currentYearMonth) {
-        val raw = cal.get(Calendar.DAY_OF_WEEK)
-        // Convert so Monday = 0, Tuesday = 1, ... Sunday = 6
-        (raw + 5) % 7
+    // DayOfWeek.value: Monday = 1 .. Sunday = 7 -> Monday = 0 .. Sunday = 6
+    val firstDayOfWeek = remember(yearMonth) {
+        yearMonth.atDay(1).dayOfWeek.value - 1
     }
 
-    val todayStr = remember { sdfDate.format(Date()) }
+    val todayStr = remember(zoneId) { LocalDate.now(zoneId).format(DateTimeFormatter.ISO_LOCAL_DATE) }
     var selectedDateStr by remember(currentYearMonth) {
-        val currentPrefix = sdfMonth.format(Date())
+        val currentPrefix = YearMonth.now(zoneId).toString()
         if (currentYearMonth == currentPrefix) {
             mutableStateOf(todayStr)
         } else {
@@ -112,8 +112,10 @@ fun LedgerCalendarView(
     }
 
     // Aggregate transactions by date string
-    val txMap = remember(transactions) {
-        transactions.groupBy { sdfDate.format(Date(it.timestamp)) }
+    val txMap = remember(transactions, zoneId) {
+        transactions.groupBy {
+            Instant.ofEpochMilli(it.timestamp).atZone(zoneId).toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+        }
     }
 
     val selectedDayTransactions = remember(selectedDateStr, txMap) {

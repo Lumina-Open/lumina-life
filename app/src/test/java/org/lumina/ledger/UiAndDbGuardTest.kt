@@ -131,6 +131,7 @@ class UiAndDbGuardTest {
         val lines = dbFile.readLines()
         var inOpenTransaction = false
         var beginLine = -1
+        val refreshCallRegex = Regex("""\brefresh[A-Za-z]*\s*\(""")
         val violations = mutableListOf<String>()
 
         lines.forEachIndexed { idx, line ->
@@ -139,7 +140,7 @@ class UiAndDbGuardTest {
                 inOpenTransaction = true
                 beginLine = lineNumber
             }
-            if (inOpenTransaction && line.contains("refreshAll()")) {
+            if (inOpenTransaction && refreshCallRegex.containsMatchIn(line)) {
                 violations.add("LedgerDatabase.kt:$lineNumber (inside transaction starting at line $beginLine)")
             }
             if (line.contains("db.endTransaction()")) {
@@ -149,7 +150,7 @@ class UiAndDbGuardTest {
         }
 
         assertTrue(
-            "refreshAll() must only be called AFTER db.endTransaction() commits in WAL mode: $violations",
+            "refresh*() must only be called AFTER db.endTransaction() commits in WAL mode: $violations",
             violations.isEmpty()
         )
     }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CalendarToday
@@ -81,12 +82,30 @@ import org.lumina.ledger.ui.components.parseColor
 import org.lumina.ledger.ui.theme.LuminaExpense
 import org.lumina.ledger.ui.theme.LuminaIncome
 import org.lumina.ledger.ui.theme.LuminaTransfer
-import java.text.SimpleDateFormat
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
-import java.util.Calendar
-import java.util.Date
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+internal fun localTimestampToUtcDatePickerMillis(
+    localTimestampMillis: Long,
+    zoneId: ZoneId = ZoneId.systemDefault()
+): Long {
+    val localDate = Instant.ofEpochMilli(localTimestampMillis).atZone(zoneId).toLocalDate()
+    return localDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+}
+
+internal fun utcDatePickerMillisToLocalTimestamp(
+    utcPickerMillis: Long,
+    preserveTime: LocalTime,
+    zoneId: ZoneId = ZoneId.systemDefault()
+): Long {
+    val pickedDate = Instant.ofEpochMilli(utcPickerMillis).atZone(ZoneOffset.UTC).toLocalDate()
+    return pickedDate.atTime(preserveTime).atZone(zoneId).toInstant().toEpochMilli()
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -477,21 +496,13 @@ fun QuickEntryBottomSheet(
             ) {
                 // Date Chip
                 val dateLabel = remember(selectedTimestamp) {
-                    val calNow = Calendar.getInstance()
-                    val calRecord = Calendar.getInstance().apply { timeInMillis = selectedTimestamp }
-                    if (calNow.get(Calendar.YEAR) == calRecord.get(Calendar.YEAR) &&
-                        calNow.get(Calendar.DAY_OF_YEAR) == calRecord.get(Calendar.DAY_OF_YEAR)
-                    ) {
-                        "今天"
-                    } else {
-                        calNow.add(Calendar.DAY_OF_YEAR, -1)
-                        if (calNow.get(Calendar.YEAR) == calRecord.get(Calendar.YEAR) &&
-                            calNow.get(Calendar.DAY_OF_YEAR) == calRecord.get(Calendar.DAY_OF_YEAR)
-                        ) {
-                            "昨天"
-                        } else {
-                            SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(selectedTimestamp))
-                        }
+                    val zoneId = ZoneId.systemDefault()
+                    val today = LocalDate.now(zoneId)
+                    val recordDate = Instant.ofEpochMilli(selectedTimestamp).atZone(zoneId).toLocalDate()
+                    when (recordDate) {
+                        today -> "今天"
+                        today.minusDays(1) -> "昨天"
+                        else -> recordDate.format(DateTimeFormatter.ofPattern("MM-dd", Locale.US))
                     }
                 }
                 AssistChip(
@@ -667,21 +678,17 @@ fun QuickEntryBottomSheet(
     // Material 3 Date Picker Dialog
     if (showDatePickerDialog) {
         val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = selectedTimestamp
+            initialSelectedDateMillis = localTimestampToUtcDatePickerMillis(selectedTimestamp)
         )
         DatePickerDialog(
             onDismissRequest = { showDatePickerDialog = false },
             confirmButton = {
                 TextButton(onClick = {
-                    datePickerState.selectedDateMillis?.let {
-                        // Preserve the hour/minute of current time
-                        val calOrig = Calendar.getInstance().apply { timeInMillis = System.currentTimeMillis() }
-                        val calNew = Calendar.getInstance().apply {
-                            timeInMillis = it
-                            set(Calendar.HOUR_OF_DAY, calOrig.get(Calendar.HOUR_OF_DAY))
-                            set(Calendar.MINUTE, calOrig.get(Calendar.MINUTE))
-                        }
-                        selectedTimestamp = calNew.timeInMillis
+                    datePickerState.selectedDateMillis?.let { pickedUtcMillis ->
+                        selectedTimestamp = utcDatePickerMillisToLocalTimestamp(
+                            utcPickerMillis = pickedUtcMillis,
+                            preserveTime = LocalTime.now()
+                        )
                     }
                     showDatePickerDialog = false
                 }) {
@@ -704,7 +711,10 @@ fun QuickEntryBottomSheet(
             onDismissRequest = { showAccountPickerDialog = false },
             title = { Text("选择支付账户") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     accounts.forEach { acc ->
                         val isSel = acc.id == selectedSourceAccountId
                         Row(

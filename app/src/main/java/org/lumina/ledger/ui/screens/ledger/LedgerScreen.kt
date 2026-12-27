@@ -92,9 +92,9 @@ import org.lumina.ledger.ui.components.parseColor
 import org.lumina.ledger.ui.theme.LuminaExpense
 import org.lumina.ledger.ui.theme.LuminaIncome
 import org.lumina.ledger.ui.theme.LuminaTransfer
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -119,9 +119,9 @@ fun LedgerScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilterType by remember { mutableStateOf<TransactionType?>(null) }
 
+    val zoneId = remember { ZoneId.systemDefault() }
     var currentYearMonth by remember {
-        val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
-        mutableStateOf(sdf.format(Date()))
+        mutableStateOf(YearMonth.now(zoneId).toString())
     }
     var monthSlideDirection by remember { mutableIntStateOf(1) }
 
@@ -139,19 +139,24 @@ fun LedgerScreen(
 
     fun shiftMonth(delta: Int) {
         monthSlideDirection = if (delta >= 0) 1 else -1
-        val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
-        val cal = Calendar.getInstance()
-        try {
-            cal.time = sdf.parse(currentYearMonth) ?: Date()
-            cal.add(Calendar.MONTH, delta)
-            currentYearMonth = sdf.format(cal.time)
-        } catch (_: Exception) {}
+        val currentYm = try {
+            YearMonth.parse(currentYearMonth)
+        } catch (_: Exception) {
+            YearMonth.now(zoneId)
+        }
+        currentYearMonth = currentYm.plusMonths(delta.toLong()).toString()
     }
 
     // Filter transactions by selected month
-    val monthTransactions = remember(allTransactions, currentYearMonth) {
-        val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
-        allTransactions.filter { sdf.format(Date(it.timestamp)) == currentYearMonth }
+    val monthTransactions = remember(allTransactions, currentYearMonth, zoneId) {
+        val targetYm = try {
+            YearMonth.parse(currentYearMonth)
+        } catch (_: Exception) {
+            YearMonth.now(zoneId)
+        }
+        allTransactions.filter {
+            YearMonth.from(Instant.ofEpochMilli(it.timestamp).atZone(zoneId)) == targetYm
+        }
     }
 
     // Month totals
@@ -560,9 +565,15 @@ fun LedgerScreen(
                 modifier = Modifier.weight(1f),
                 label = "CalendarMonthTransition"
             ) { animatedMonth ->
-                val animatedMonthTransactions = remember(allTransactions, animatedMonth) {
-                    val sdf = SimpleDateFormat("yyyy-MM", Locale.getDefault())
-                    allTransactions.filter { sdf.format(Date(it.timestamp)) == animatedMonth }
+                val animatedMonthTransactions = remember(allTransactions, animatedMonth, zoneId) {
+                    val targetYm = try {
+                        YearMonth.parse(animatedMonth)
+                    } catch (_: Exception) {
+                        YearMonth.now(zoneId)
+                    }
+                    allTransactions.filter {
+                        YearMonth.from(Instant.ofEpochMilli(it.timestamp).atZone(zoneId)) == targetYm
+                    }
                 }
                 LedgerCalendarView(
                     currentYearMonth = animatedMonth,

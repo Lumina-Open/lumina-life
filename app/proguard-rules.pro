@@ -1,2 +1,5 @@
-# Add project specific ProGuard rules here.
--keep class org.lumina.ledger.** { *; }
+# Keep enum values()/valueOf(String) used for SQLite & JSON serialization
+-keepclassmembers enum org.lumina.ledger.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
