@@ -28,8 +28,10 @@ import org.lumina.ledger.model.TransactionRecord
 import org.lumina.ledger.model.TransactionType
 import org.lumina.ledger.model.formatCategoryDisplayName
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -39,8 +41,20 @@ import java.util.Locale
 class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val refreshDispatcher = Dispatchers.IO.limitedParallelism(1)
-    private val scope = CoroutineScope(SupervisorJob() + refreshDispatcher)
+    internal val dbDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + dbDispatcher)
+
+    fun enqueueWrite(block: () -> Unit) {
+        scope.launch { block() }
+    }
+
+    internal fun enqueueAsync(block: suspend () -> Unit) {
+        scope.launch { block() }
+    }
+
+    suspend fun deleteAccountAsync(accountId: Long): Boolean = withContext(dbDispatcher) {
+        deleteAccount(accountId)
+    }
 
     private val _transactionsFlow = MutableStateFlow<List<TransactionRecord>>(emptyList())
     val transactionsFlow: StateFlow<List<TransactionRecord>> = _transactionsFlow.asStateFlow()
@@ -1589,12 +1603,13 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     // --- Export / Import ---
 
-    suspend fun exportToCsv(destinationFile: File): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun exportToCsv(destinationFile: File): Result<Int> = withContext(dbDispatcher) {
         try {
             val transactions = queryTransactions()
             val accountsMap = queryAccounts().associateBy { it.id }
             val categoriesMap = queryCategories().associateBy { it.id }
-            val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+            val zoneId = ZoneId.systemDefault()
+            val dateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
 
             destinationFile.bufferedWriter().use { writer ->
                 writer.write("ID,Type,Amount(Cents),Amount(Formatted),Category,SourceAccount,TargetAccount,Timestamp,DateTime,Note,Tags\n")
@@ -1603,7 +1618,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     val srcAcc = accountsMap[tx.sourceAccountId]?.name ?: "Unknown"
                     val tgtAcc = tx.targetAccountId?.let { accountsMap[it]?.name } ?: ""
                     val formattedAmt = String.format(Locale.US, "%.2f", tx.amountCents / 100.0)
-                    val dateStr = sdf.format(Date(tx.timestamp))
+                    val dateStr = Instant.ofEpochMilli(tx.timestamp).atZone(zoneId).format(dateTimeFormatter)
                     val escapedNote = tx.note.replace("\"", "\"\"")
                     writer.write("${tx.id},${tx.type.name},${tx.amountCents},$formattedAmt,\"$catName\",\"$srcAcc\",\"$tgtAcc\",${tx.timestamp},\"$dateStr\",\"$escapedNote\",\"${tx.tags}\"\n")
                 }
@@ -1614,9 +1629,12 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
-    suspend fun exportToJson(destinationFile: File): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun exportToJson(destinationFile: File): Result<Int> = withContext(dbDispatcher) {
         try {
             val root = JSONObject()
+            root.put("schemaVersion", DB_VERSION)
+            root.put("exportedAt", System.currentTimeMillis())
+
             val accountsArr = JSONArray()
             for (acc in queryAccounts()) {
                 val obj = JSONObject().apply {
@@ -1690,6 +1708,24 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
             root.put("debts", debtsArr)
 
+            // Export Debt Repayments
+            val repaymentsArr = JSONArray()
+            for (r in queryRepayments()) {
+                val obj = JSONObject().apply {
+                    put("id", r.id)
+                    put("debtId", r.debtId)
+                    put("amountCents", r.amountCents)
+                    put("principalCents", r.principalCents)
+                    put("interestCents", r.interestCents)
+                    put("paymentDate", r.paymentDate)
+                    if (r.sourceAccountId != null) put("sourceAccountId", r.sourceAccountId)
+                    put("note", r.note)
+                    put("createdAt", r.createdAt)
+                }
+                repaymentsArr.put(obj)
+            }
+            root.put("debtRepayments", repaymentsArr)
+
             // Export Recurring Transactions
             val recurringArr = JSONArray()
             for (rule in queryRecurringTransactions()) {
@@ -1725,52 +1761,148 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
-    suspend fun importFromJson(jsonString: String): Result<Int> = withContext(Dispatchers.IO) {
-        val db = writableDatabase
-        var committed = false
-        db.beginTransaction()
-        val result = try {
+    suspend fun importFromJson(jsonString: String): Result<Int> = withContext(dbDispatcher) {
+        // Parse & validate outside the SQLite transaction so malformed JSON never mutates data
+        val parsedAccounts = mutableListOf<AccountItem>()
+        val parsedCategories = mutableListOf<CategoryItem>()
+        val parsedDebts = mutableListOf<DebtItem>()
+        val parsedRepayments = mutableListOf<DebtRepaymentRecord>()
+        val parsedTransactions = mutableListOf<TransactionRecord>()
+        val parsedRecurring = mutableListOf<RecurringTransaction>()
+
+        try {
             val root = JSONObject(jsonString)
-            val txArr = root.optJSONArray("transactions") ?: JSONArray()
-            var importedCount = 0
-
-            for (i in 0 until txArr.length()) {
-                val obj = txArr.getJSONObject(i)
-                val type = TransactionType.valueOf(obj.getString("type"))
-                val amount = obj.getLong("amountCents")
-                val catId = obj.getLong("categoryId")
-                val srcAccId = obj.getLong("sourceAccountId")
-                val tgtAccId = if (obj.has("targetAccountId") && !obj.isNull("targetAccountId")) obj.getLong("targetAccountId") else null
-                val timestamp = obj.getLong("timestamp")
-                val note = obj.optString("note", "")
-                val tags = obj.optString("tags", "")
-                val createdAt = obj.optLong("createdAt", System.currentTimeMillis())
-
-                val cv = ContentValues().apply {
-                    put(COL_TX_TYPE, type.name)
-                    put(COL_TX_AMOUNT, amount)
-                    put(COL_TX_CAT_ID, catId)
-                    put(COL_TX_SRC_ACC_ID, srcAccId)
-                    if (tgtAccId != null) put(COL_TX_TGT_ACC_ID, tgtAccId) else putNull(COL_TX_TGT_ACC_ID)
-                    put(COL_TX_TIMESTAMP, timestamp)
-                    put(COL_TX_NOTE, note)
-                    put(COL_TX_TAGS, tags)
-                    put(COL_TX_CREATED_AT, createdAt)
-                }
-                db.insert(TABLE_TRANSACTIONS, null, cv)
-                importedCount++
+            val knownKeys = listOf(
+                "accounts",
+                "categories",
+                "transactions",
+                "debts",
+                "debtRepayments",
+                "recurringTransactions"
+            )
+            if (knownKeys.none { root.has(it) }) {
+                return@withContext Result.failure(IllegalArgumentException("无效的备份 JSON 格式"))
             }
 
-            val recurringArr = root.optJSONArray("recurringTransactions")
-            if (recurringArr != null) {
-                for (i in 0 until recurringArr.length()) {
-                    val obj = recurringArr.getJSONObject(i)
+            root.optJSONArray("accounts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    parsedAccounts.add(
+                        AccountItem(
+                            id = obj.optLong("id", 0L),
+                            name = obj.getString("name"),
+                            type = AccountType.valueOf(obj.getString("type")),
+                            balanceCents = obj.optLong("balanceCents", 0L),
+                            colorHex = obj.optString("colorHex", "#0284C7"),
+                            iconName = obj.optString("iconName", "account_balance_wallet"),
+                            isExcludedFromTotal = obj.optBoolean("isExcluded", false),
+                            sortOrder = obj.optInt("sortOrder", i)
+                        )
+                    )
+                }
+            }
+
+            root.optJSONArray("categories")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val parentId = if (obj.has("parentId") && !obj.isNull("parentId")) {
+                        obj.getLong("parentId")
+                    } else null
+                    parsedCategories.add(
+                        CategoryItem(
+                            id = obj.optLong("id", 0L),
+                            name = obj.getString("name"),
+                            type = TransactionType.valueOf(obj.getString("type")),
+                            iconName = obj.optString("iconName", "more_horiz"),
+                            colorHex = obj.optString("colorHex", "#64748B"),
+                            sortOrder = obj.optInt("sortOrder", i),
+                            isDefault = obj.optBoolean("isDefault", false),
+                            parentId = parentId
+                        )
+                    )
+                }
+            }
+
+            root.optJSONArray("debts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val linkedAccId = if (obj.has("linkedAccountId") && !obj.isNull("linkedAccountId")) {
+                        obj.getLong("linkedAccountId")
+                    } else null
+                    parsedDebts.add(
+                        DebtItem(
+                            id = obj.optLong("id", 0L),
+                            name = obj.getString("name"),
+                            type = DebtType.valueOf(obj.getString("type")),
+                            totalPrincipalCents = obj.getLong("totalPrincipalCents"),
+                            remainingPrincipalCents = obj.getLong("remainingPrincipalCents"),
+                            interestRatePercent = obj.optDouble("interestRatePercent", 0.0),
+                            monthlyPaymentCents = obj.optLong("monthlyPaymentCents", 0L),
+                            dueDayOfMonth = obj.optInt("dueDayOfMonth", 1).coerceIn(1, 31),
+                            totalPeriods = obj.optInt("totalPeriods", 0),
+                            remainingPeriods = obj.optInt("remainingPeriods", 0),
+                            linkedAccountId = linkedAccId,
+                            note = obj.optString("note", ""),
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+
+            root.optJSONArray("debtRepayments")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val srcAccId = if (obj.has("sourceAccountId") && !obj.isNull("sourceAccountId")) {
+                        obj.getLong("sourceAccountId")
+                    } else null
+                    parsedRepayments.add(
+                        DebtRepaymentRecord(
+                            id = obj.optLong("id", 0L),
+                            debtId = obj.getLong("debtId"),
+                            amountCents = obj.getLong("amountCents"),
+                            principalCents = obj.getLong("principalCents"),
+                            interestCents = obj.getLong("interestCents"),
+                            paymentDate = obj.getLong("paymentDate"),
+                            sourceAccountId = srcAccId,
+                            note = obj.optString("note", ""),
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+
+            root.optJSONArray("transactions")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val tgtAccId = if (obj.has("targetAccountId") && !obj.isNull("targetAccountId")) {
+                        obj.getLong("targetAccountId")
+                    } else null
+                    parsedTransactions.add(
+                        TransactionRecord(
+                            id = obj.optLong("id", 0L),
+                            type = TransactionType.valueOf(obj.getString("type")),
+                            amountCents = obj.getLong("amountCents"),
+                            categoryId = obj.getLong("categoryId"),
+                            sourceAccountId = obj.getLong("sourceAccountId"),
+                            targetAccountId = tgtAccId,
+                            timestamp = obj.getLong("timestamp"),
+                            note = obj.optString("note", ""),
+                            tags = obj.optString("tags", ""),
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+
+            root.optJSONArray("recurringTransactions")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
                     val dayOfMonth = obj.optInt("dayOfMonth", 1).coerceIn(1, 31)
                     val startDate = if (obj.has("startDate") && !obj.isNull("startDate")) {
                         obj.getString("startDate")
                     } else {
                         val ym = obj.optString("startYearMonth", "")
-                        if (ym.isNotBlank()) "$ym-01" else java.time.LocalDate.now().toString()
+                        if (ym.isNotBlank()) "$ym-01" else LocalDate.now().toString()
                     }
                     val endDate = if (obj.has("endDate") && !obj.isNull("endDate")) {
                         obj.getString("endDate").takeIf { it.isNotBlank() }
@@ -1788,28 +1920,144 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     } catch (_: Exception) {
                         RecurringFrequency.MONTHLY
                     }
-                    val rule = RecurringTransaction(
-                        name = obj.getString("name"),
-                        type = TransactionType.valueOf(obj.getString("type")),
-                        amountCents = obj.getLong("amountCents"),
-                        categoryId = obj.getLong("categoryId"),
-                        sourceAccountId = obj.getLong("sourceAccountId"),
-                        targetAccountId = if (obj.has("targetAccountId") && !obj.isNull("targetAccountId")) {
-                            obj.getLong("targetAccountId")
-                        } else null,
-                        frequency = freq,
-                        monthOfYear = obj.optInt("monthOfYear", 1).coerceIn(1, 12),
-                        dayOfMonth = dayOfMonth,
-                        hourOfDay = obj.optInt("hourOfDay", 9).coerceIn(0, 23),
-                        minute = obj.optInt("minute", 0).coerceIn(0, 59),
-                        isEnabled = obj.optBoolean("isEnabled", true),
-                        startDate = startDate,
-                        endDate = endDate,
-                        lastExecutedDate = lastExecutedDate,
-                        tags = obj.optString("tags", "周期账"),
-                        note = obj.optString("note", ""),
-                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    parsedRecurring.add(
+                        RecurringTransaction(
+                            id = obj.optLong("id", 0L),
+                            name = obj.getString("name"),
+                            type = TransactionType.valueOf(obj.getString("type")),
+                            amountCents = obj.getLong("amountCents"),
+                            categoryId = obj.getLong("categoryId"),
+                            sourceAccountId = obj.getLong("sourceAccountId"),
+                            targetAccountId = if (obj.has("targetAccountId") && !obj.isNull("targetAccountId")) {
+                                obj.getLong("targetAccountId")
+                            } else null,
+                            frequency = freq,
+                            monthOfYear = obj.optInt("monthOfYear", 1).coerceIn(1, 12),
+                            dayOfMonth = dayOfMonth,
+                            hourOfDay = obj.optInt("hourOfDay", 9).coerceIn(0, 23),
+                            minute = obj.optInt("minute", 0).coerceIn(0, 59),
+                            isEnabled = obj.optBoolean("isEnabled", true),
+                            startDate = startDate,
+                            endDate = endDate,
+                            lastExecutedDate = lastExecutedDate,
+                            tags = obj.optString("tags", "周期账"),
+                            note = obj.optString("note", ""),
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        )
                     )
+                }
+            }
+        } catch (e: Exception) {
+            return@withContext Result.failure(e)
+        }
+
+        val db = writableDatabase
+        var committed = false
+        db.beginTransaction()
+        val result = try {
+            val isFullRestore = parsedAccounts.isNotEmpty()
+            if (isFullRestore) {
+                db.delete(TABLE_DEBT_REPAYMENTS, null, null)
+                db.delete(TABLE_DEBTS, null, null)
+                db.delete(TABLE_RECURRING, null, null)
+                db.delete(TABLE_TRANSACTIONS, null, null)
+                db.delete(TABLE_CATEGORIES, null, null)
+                db.delete(TABLE_ACCOUNTS, null, null)
+
+                for (acc in parsedAccounts) {
+                    val cv = ContentValues().apply {
+                        if (acc.id > 0L) put(COL_ACC_ID, acc.id)
+                        put(COL_ACC_NAME, acc.name)
+                        put(COL_ACC_TYPE, acc.type.name)
+                        put(COL_ACC_BALANCE, acc.balanceCents)
+                        put(COL_ACC_COLOR, acc.colorHex)
+                        put(COL_ACC_ICON, acc.iconName)
+                        put(COL_ACC_EXCLUDED, if (acc.isExcludedFromTotal) 1 else 0)
+                        put(COL_ACC_SORT, acc.sortOrder)
+                    }
+                    db.insert(TABLE_ACCOUNTS, null, cv)
+                }
+
+                if (parsedCategories.isNotEmpty()) {
+                    for (cat in parsedCategories) {
+                        val cv = ContentValues().apply {
+                            if (cat.id > 0L) put(COL_CAT_ID, cat.id)
+                            put(COL_CAT_NAME, cat.name)
+                            put(COL_CAT_TYPE, cat.type.name)
+                            put(COL_CAT_ICON, cat.iconName)
+                            put(COL_CAT_COLOR, cat.colorHex)
+                            put(COL_CAT_SORT, cat.sortOrder)
+                            put(COL_CAT_DEFAULT, if (cat.isDefault) 1 else 0)
+                            if (cat.parentId != null) put(COL_CAT_PARENT_ID, cat.parentId) else putNull(COL_CAT_PARENT_ID)
+                        }
+                        db.insert(TABLE_CATEGORIES, null, cv)
+                    }
+                } else {
+                    seedDefaultCategories(db)
+                }
+
+                for (debt in parsedDebts) {
+                    val cv = ContentValues().apply {
+                        if (debt.id > 0L) put(COL_DEBT_ID, debt.id)
+                        put(COL_DEBT_NAME, debt.name)
+                        put(COL_DEBT_TYPE, debt.type.name)
+                        put(COL_DEBT_TOTAL_PRINCIPAL, debt.totalPrincipalCents)
+                        put(COL_DEBT_REMAINING_PRINCIPAL, debt.remainingPrincipalCents)
+                        put(COL_DEBT_INTEREST_RATE, debt.interestRatePercent)
+                        put(COL_DEBT_MONTHLY_PAYMENT, debt.monthlyPaymentCents)
+                        put(COL_DEBT_DUE_DAY, debt.dueDayOfMonth)
+                        put(COL_DEBT_TOTAL_PERIODS, debt.totalPeriods)
+                        put(COL_DEBT_REMAINING_PERIODS, debt.remainingPeriods)
+                        if (debt.linkedAccountId != null) put(COL_DEBT_LINKED_ACC_ID, debt.linkedAccountId) else putNull(COL_DEBT_LINKED_ACC_ID)
+                        put(COL_DEBT_NOTE, debt.note)
+                        put(COL_DEBT_CREATED_AT, debt.createdAt)
+                    }
+                    db.insert(TABLE_DEBTS, null, cv)
+                }
+
+                for (repay in parsedRepayments) {
+                    val cv = ContentValues().apply {
+                        if (repay.id > 0L) put(COL_REPAY_ID, repay.id)
+                        put(COL_REPAY_DEBT_ID, repay.debtId)
+                        put(COL_REPAY_AMOUNT, repay.amountCents)
+                        put(COL_REPAY_PRINCIPAL, repay.principalCents)
+                        put(COL_REPAY_INTEREST, repay.interestCents)
+                        put(COL_REPAY_DATE, repay.paymentDate)
+                        if (repay.sourceAccountId != null) put(COL_REPAY_SRC_ACC_ID, repay.sourceAccountId) else putNull(COL_REPAY_SRC_ACC_ID)
+                        put(COL_REPAY_NOTE, repay.note)
+                        put(COL_REPAY_CREATED_AT, repay.createdAt)
+                    }
+                    db.insert(TABLE_DEBT_REPAYMENTS, null, cv)
+                }
+
+                for (tx in parsedTransactions) {
+                    val cv = ContentValues().apply {
+                        if (tx.id > 0L) put(COL_TX_ID, tx.id)
+                        put(COL_TX_TYPE, tx.type.name)
+                        put(COL_TX_AMOUNT, tx.amountCents)
+                        put(COL_TX_CAT_ID, tx.categoryId)
+                        put(COL_TX_SRC_ACC_ID, tx.sourceAccountId)
+                        if (tx.targetAccountId != null) put(COL_TX_TGT_ACC_ID, tx.targetAccountId) else putNull(COL_TX_TGT_ACC_ID)
+                        put(COL_TX_TIMESTAMP, tx.timestamp)
+                        put(COL_TX_NOTE, tx.note)
+                        put(COL_TX_TAGS, tx.tags)
+                        put(COL_TX_CREATED_AT, tx.createdAt)
+                    }
+                    db.insert(TABLE_TRANSACTIONS, null, cv)
+                }
+
+                for (rule in parsedRecurring) {
+                    val cv = recurringToContentValues(rule, includeLastExecuted = true, includeCreatedAt = true).apply {
+                        if (rule.id > 0L) put(COL_REC_ID, rule.id)
+                    }
+                    db.insert(TABLE_RECURRING, null, cv)
+                }
+            } else {
+                // Legacy/partial backup append mode: apply balance deltas for imported transactions
+                for (tx in parsedTransactions) {
+                    insertTransactionInOpenTx(db, tx)
+                }
+                for (rule in parsedRecurring) {
                     db.insert(
                         TABLE_RECURRING,
                         null,
@@ -1820,7 +2068,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
             db.setTransactionSuccessful()
             committed = true
-            Result.success(importedCount)
+            Result.success(parsedTransactions.size)
         } catch (e: Exception) {
             Result.failure(e)
         } finally {

@@ -154,4 +154,47 @@ class UiAndDbGuardTest {
             violations.isEmpty()
         )
     }
+
+    @Test
+    fun noBlockingSqliteWritesOnMainThreadFromRepository() {
+        val repoFile = File(
+            resolveAppModuleRoot(),
+            "src/main/java/org/lumina/ledger/data/repository/LedgerRepository.kt"
+        )
+        val content = repoFile.readText()
+        val writeMethodRegex = Regex(
+            """(?m)^\s*(suspend\s+)?fun\s+(add|update|delete|transfer|reorder|recordDebtRepayment|setRecurring|executeRecurringNow)[A-Za-z0-9_]*\s*\("""
+        )
+        val violations = mutableListOf<String>()
+        for (match in writeMethodRegex.findAll(content)) {
+            val isSuspend = match.groupValues[1].isNotBlank()
+            val bodyStart = content.indexOf('{', match.range.last)
+            if (bodyStart < 0) continue
+            var depth = 0
+            var i = bodyStart
+            var bodyEnd = content.length
+            while (i < content.length) {
+                if (content[i] == '{') depth++
+                else if (content[i] == '}') {
+                    depth--
+                    if (depth == 0) {
+                        bodyEnd = i + 1
+                        break
+                    }
+                }
+                i++
+            }
+            val body = content.substring(bodyStart, bodyEnd)
+            val usesAsyncDispatch = body.contains("database.enqueueWrite") ||
+                (isSuspend && body.contains("Async("))
+            if (!usesAsyncDispatch) {
+                val lineNum = content.substring(0, match.range.first).count { it == '\n' } + 1
+                violations.add("LedgerRepository.kt:$lineNum (${match.value.trim()})")
+            }
+        }
+        assertTrue(
+            "Repository write methods must dispatch asynchronously via database.enqueueWrite or suspend *Async(): $violations",
+            violations.isEmpty()
+        )
+    }
 }

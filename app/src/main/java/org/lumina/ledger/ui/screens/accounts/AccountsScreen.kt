@@ -168,6 +168,7 @@ fun AccountsScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
     var selectedSegment by remember { mutableIntStateOf(0) } // 0: 资产账户, 1: 负债贷款
 
     val accounts by repository.accounts.collectAsState()
@@ -579,13 +580,16 @@ fun AccountsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val deleted = repository.deleteAccount(pendingDelete.id)
-                        if (deleted) {
-                            Toast.makeText(context, "已删除账户「${pendingDelete.name}」", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "至少需要保留一个账户", Toast.LENGTH_SHORT).show()
-                        }
+                        val target = pendingDelete
                         accountToDelete = null
+                        scope.launch {
+                            val deleted = repository.deleteAccount(target.id)
+                            if (deleted) {
+                                Toast.makeText(context, "已删除账户「${target.name}」", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "至少需要保留一个账户", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
                 ) {
                     Text("删除", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)

@@ -190,16 +190,16 @@ class LedgerRepository(private val database: LedgerDatabase) {
         }
     }
 
-    fun addTransaction(record: TransactionRecord): Long {
-        return database.insertTransaction(record)
+    fun addTransaction(record: TransactionRecord) {
+        database.enqueueWrite { database.insertTransaction(record) }
     }
 
     fun updateTransaction(record: TransactionRecord) {
-        database.updateTransaction(record)
+        database.enqueueWrite { database.updateTransaction(record) }
     }
 
     fun deleteTransaction(id: Long) {
-        database.deleteTransaction(id)
+        database.enqueueWrite { database.deleteTransaction(id) }
     }
 
     fun getMonthlyBudgetStatus(yearMonth: String, budgetCentsFlow: Flow<Long>): Flow<BudgetStatus> {
@@ -223,7 +223,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
         amountCents: Long,
         note: String,
         timestamp: Long = System.currentTimeMillis()
-    ): Long {
+    ) {
         val transferRecord = TransactionRecord(
             type = TransactionType.TRANSFER,
             amountCents = amountCents,
@@ -233,15 +233,15 @@ class LedgerRepository(private val database: LedgerDatabase) {
             timestamp = timestamp,
             note = note
         )
-        return database.insertTransaction(transferRecord)
+        database.enqueueWrite { database.insertTransaction(transferRecord) }
     }
 
-    fun addDebt(debt: DebtItem): Long {
-        return database.insertDebt(debt)
+    fun addDebt(debt: DebtItem) {
+        database.enqueueWrite { database.insertDebt(debt) }
     }
 
     fun deleteDebt(debtId: Long) {
-        database.deleteDebt(debtId)
+        database.enqueueWrite { database.deleteDebt(debtId) }
     }
 
     fun recordDebtRepayment(
@@ -252,16 +252,18 @@ class LedgerRepository(private val database: LedgerDatabase) {
         sourceAccountId: Long?,
         deductFromAccount: Boolean,
         note: String
-    ): Long {
-        return database.recordDebtRepayment(
-            debtId = debtId,
-            amountCents = amountCents,
-            principalCents = principalCents,
-            interestCents = interestCents,
-            sourceAccountId = sourceAccountId,
-            deductFromAccount = deductFromAccount,
-            note = note
-        )
+    ) {
+        database.enqueueWrite {
+            database.recordDebtRepayment(
+                debtId = debtId,
+                amountCents = amountCents,
+                principalCents = principalCents,
+                interestCents = interestCents,
+                sourceAccountId = sourceAccountId,
+                deductFromAccount = deductFromAccount,
+                note = note
+            )
+        }
     }
 
     fun addAccount(
@@ -271,8 +273,10 @@ class LedgerRepository(private val database: LedgerDatabase) {
         colorHex: String,
         iconName: String,
         isExcluded: Boolean = false
-    ): Long {
-        return database.insertAccount(name, type, initialBalanceCents, colorHex, iconName, isExcluded)
+    ) {
+        database.enqueueWrite {
+            database.insertAccount(name, type, initialBalanceCents, colorHex, iconName, isExcluded)
+        }
     }
 
     fun updateAccount(
@@ -284,15 +288,19 @@ class LedgerRepository(private val database: LedgerDatabase) {
         iconName: String,
         isExcluded: Boolean
     ) {
-        database.updateAccount(id, name, type, balanceCents, colorHex, iconName, isExcluded)
+        database.enqueueWrite {
+            database.updateAccount(id, name, type, balanceCents, colorHex, iconName, isExcluded)
+        }
     }
 
     fun reorderAccounts(orderedAccountIds: List<Long>) {
-        database.updateAccountSortOrders(orderedAccountIds)
+        database.enqueueWrite {
+            database.updateAccountSortOrders(orderedAccountIds)
+        }
     }
 
-    fun deleteAccount(accountId: Long): Boolean {
-        return database.deleteAccount(accountId)
+    suspend fun deleteAccount(accountId: Long): Boolean {
+        return database.deleteAccountAsync(accountId)
     }
 
     fun addCategory(
@@ -301,39 +309,41 @@ class LedgerRepository(private val database: LedgerDatabase) {
         iconName: String,
         colorHex: String,
         parentId: Long? = null
-    ): Long {
-        return database.insertCategory(name, type, iconName, colorHex, parentId)
+    ) {
+        database.enqueueWrite {
+            database.insertCategory(name, type, iconName, colorHex, parentId)
+        }
     }
 
     fun updateCategory(category: CategoryItem) {
-        database.updateCategory(category)
+        database.enqueueWrite { database.updateCategory(category) }
     }
 
     fun deleteCategory(categoryId: Long) {
-        database.deleteCategory(categoryId)
+        database.enqueueWrite { database.deleteCategory(categoryId) }
     }
 
-    fun addRecurringTransaction(rule: RecurringTransaction): Long {
-        return database.insertRecurringTransaction(rule)
+    fun addRecurringTransaction(rule: RecurringTransaction) {
+        database.enqueueWrite { database.insertRecurringTransaction(rule) }
     }
 
     fun updateRecurringTransaction(rule: RecurringTransaction) {
-        database.updateRecurringTransaction(rule)
+        database.enqueueWrite { database.updateRecurringTransaction(rule) }
     }
 
     fun setRecurringTransactionEnabled(id: Long, enabled: Boolean) {
-        database.setRecurringTransactionEnabled(id, enabled)
+        database.enqueueWrite { database.setRecurringTransactionEnabled(id, enabled) }
     }
 
     fun deleteRecurringTransaction(id: Long) {
-        database.deleteRecurringTransaction(id)
+        database.enqueueWrite { database.deleteRecurringTransaction(id) }
     }
 
     /**
      * Records an ad-hoc transaction immediately from a recurring template without altering
      * the rule's monthly schedule tracking.
      */
-    fun executeRecurringNow(rule: RecurringTransaction): Long {
+    fun executeRecurringNow(rule: RecurringTransaction) {
         val record = TransactionRecord(
             type = rule.type,
             amountCents = rule.amountCents,
@@ -344,7 +354,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
             note = rule.note.ifBlank { rule.name },
             tags = rule.tags.ifBlank { "周期账" }
         )
-        return database.insertTransaction(record)
+        database.enqueueWrite { database.insertTransaction(record) }
     }
 
     suspend fun exportToCsv(file: File): Result<Int> = database.exportToCsv(file)

@@ -4,10 +4,6 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,10 +20,9 @@ object RecurringTransactionScheduler {
     private const val ALARM_REQUEST_CODE = 7101
 
     private val mutex = Mutex()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     suspend fun processDueAndReschedule(context: Context, database: LedgerDatabase): Int {
-        return withContext(Dispatchers.IO) {
+        return withContext(database.dbDispatcher) {
             mutex.withLock {
                 val appContext = context.applicationContext
                 val now = LocalDateTime.now()
@@ -91,7 +86,7 @@ object RecurringTransactionScheduler {
 
     fun triggerAsync(context: Context, database: LedgerDatabase) {
         val appContext = context.applicationContext
-        scope.launch {
+        database.enqueueAsync {
             processDueAndReschedule(appContext, database)
         }
     }

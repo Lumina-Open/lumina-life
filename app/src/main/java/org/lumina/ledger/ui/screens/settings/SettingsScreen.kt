@@ -447,7 +447,7 @@ fun SettingsScreen(
                         scope.launch {
                             val res = repository.importFromJson(jsonInput)
                             res.onSuccess { count ->
-                                Toast.makeText(context, "成功恢复 $count 笔交易！", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "成功恢复备份（含 $count 笔账单）！", Toast.LENGTH_SHORT).show()
                                 showRestoreDialog = false
                             }.onFailure { err ->
                                 Toast.makeText(context, "解析失败: ${err.message}", Toast.LENGTH_SHORT).show()
