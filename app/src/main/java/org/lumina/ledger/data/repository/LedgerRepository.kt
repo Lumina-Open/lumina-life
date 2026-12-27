@@ -263,12 +263,35 @@ class LedgerRepository(private val database: LedgerDatabase) {
         )
     }
 
-    fun addAccount(name: String, type: AccountType, initialBalanceCents: Long, colorHex: String, iconName: String): Long {
-        return database.insertAccount(name, type, initialBalanceCents, colorHex, iconName)
+    fun addAccount(
+        name: String,
+        type: AccountType,
+        initialBalanceCents: Long,
+        colorHex: String,
+        iconName: String,
+        isExcluded: Boolean = false
+    ): Long {
+        return database.insertAccount(name, type, initialBalanceCents, colorHex, iconName, isExcluded)
     }
 
-    fun updateAccount(id: Long, name: String, type: AccountType, colorHex: String, isExcluded: Boolean) {
-        database.updateAccount(id, name, type, colorHex, isExcluded)
+    fun updateAccount(
+        id: Long,
+        name: String,
+        type: AccountType,
+        balanceCents: Long,
+        colorHex: String,
+        iconName: String,
+        isExcluded: Boolean
+    ) {
+        database.updateAccount(id, name, type, balanceCents, colorHex, iconName, isExcluded)
+    }
+
+    fun reorderAccounts(orderedAccountIds: List<Long>) {
+        database.updateAccountSortOrders(orderedAccountIds)
+    }
+
+    fun deleteAccount(accountId: Long): Boolean {
+        return database.deleteAccount(accountId)
     }
 
     fun addCategory(

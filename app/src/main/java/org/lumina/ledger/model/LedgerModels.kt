@@ -55,7 +55,8 @@ data class AccountItem(
     val balanceCents: Long = 0L,
     val colorHex: String = "#0284C7",
     val iconName: String = "account_balance_wallet",
-    val isExcludedFromTotal: Boolean = false
+    val isExcludedFromTotal: Boolean = false,
+    val sortOrder: Int = 0
 )
 
 data class DailyGroup(

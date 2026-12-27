@@ -2,6 +2,7 @@ package org.lumina.ledger
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lumina.ledger.model.AccountItem
@@ -16,6 +17,11 @@ import org.lumina.ledger.model.TransactionType
 import org.lumina.ledger.model.formatCategoryDisplayName
 import org.lumina.ledger.ui.components.evaluateExpression
 import org.lumina.ledger.ui.components.parseAmountCents
+import org.lumina.ledger.ui.screens.accounts.canDeleteAccount
+import org.lumina.ledger.ui.screens.accounts.countRelatedTransactions
+import org.lumina.ledger.ui.screens.accounts.formatAccountBalanceForInput
+import org.lumina.ledger.ui.screens.accounts.moveListItem
+import org.lumina.ledger.ui.screens.accounts.parseSignedBalanceCents
 
 class LedgerUnitTest {
 
@@ -223,5 +229,61 @@ class LedgerUnitTest {
         assertEquals(2, level1.subBreakdowns.size)
         assertEquals(5000L, level1.subBreakdowns.sumOf { it.totalCents })
         assertEquals(1.0f, level1.subBreakdowns.sumOf { it.percentage.toDouble() }.toFloat(), 0.001f)
+    }
+
+    @Test
+    fun testMoveListItemReordering() {
+        val items = listOf("A", "B", "C", "D")
+        assertEquals(listOf("B", "C", "A", "D"), moveListItem(items, 0, 2))
+        assertEquals(listOf("A", "D", "B", "C"), moveListItem(items, 3, 1))
+        assertEquals(listOf("D", "A", "B", "C"), moveListItem(items, 3, 0))
+        assertEquals(listOf("B", "C", "D", "A"), moveListItem(items, 0, 3))
+        assertEquals(items, moveListItem(items, 1, 1))
+        assertEquals(items, moveListItem(items, -1, 2))
+        assertEquals(items, moveListItem(items, 1, 99))
+    }
+
+    @Test
+    fun testAccountBalanceFormattingAndSignedParsing() {
+        assertEquals("0", formatAccountBalanceForInput(0L))
+        assertEquals("500", formatAccountBalanceForInput(50_000L))
+        assertEquals("-125.50", formatAccountBalanceForInput(-12_550L))
+        assertEquals("99.05", formatAccountBalanceForInput(9_905L))
+
+        assertEquals(0L, parseSignedBalanceCents("0"))
+        assertEquals(50_000L, parseSignedBalanceCents(" 500 "))
+        assertEquals(-50_025L, parseSignedBalanceCents("-500.25"))
+        assertEquals(1234L, parseSignedBalanceCents("12.34"))
+        assertNull(parseSignedBalanceCents(""))
+        assertNull(parseSignedBalanceCents("abc"))
+        assertNull(parseSignedBalanceCents("12.3.4"))
+    }
+
+    @Test
+    fun testAccountSortOrderOrdering() {
+        val cash = AccountItem(id = 1, name = "Cash", type = AccountType.CASH, sortOrder = 2)
+        val bank = AccountItem(id = 2, name = "Bank", type = AccountType.BANK_CARD, sortOrder = 0)
+        val wallet = AccountItem(id = 3, name = "Wallet", type = AccountType.E_WALLET, sortOrder = 1)
+
+        val sorted = listOf(cash, bank, wallet).sortedWith(compareBy({ it.sortOrder }, { it.id }))
+        assertEquals(listOf(2L, 3L, 1L), sorted.map { it.id })
+    }
+
+    @Test
+    fun testCanDeleteAccountAndRelatedTransactionCount() {
+        assertFalse(canDeleteAccount(0))
+        assertFalse(canDeleteAccount(1))
+        assertTrue(canDeleteAccount(2))
+        assertTrue(canDeleteAccount(5))
+
+        val txs = listOf(
+            TransactionRecord(id = 1, type = TransactionType.EXPENSE, amountCents = 1000L, categoryId = 1, sourceAccountId = 2),
+            TransactionRecord(id = 2, type = TransactionType.TRANSFER, amountCents = 2000L, categoryId = 0, sourceAccountId = 1, targetAccountId = 2),
+            TransactionRecord(id = 3, type = TransactionType.INCOME, amountCents = 3000L, categoryId = 1, sourceAccountId = 3)
+        )
+        assertEquals(2, countRelatedTransactions(txs, 2L))
+        assertEquals(1, countRelatedTransactions(txs, 1L))
+        assertEquals(1, countRelatedTransactions(txs, 3L))
+        assertEquals(0, countRelatedTransactions(txs, 99L))
     }
 }

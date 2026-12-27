@@ -81,7 +81,8 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 $COL_ACC_BALANCE INTEGER NOT NULL DEFAULT 0,
                 $COL_ACC_COLOR TEXT NOT NULL DEFAULT '#0284C7',
                 $COL_ACC_ICON TEXT NOT NULL DEFAULT 'account_balance_wallet',
-                $COL_ACC_EXCLUDED INTEGER NOT NULL DEFAULT 0
+                $COL_ACC_EXCLUDED INTEGER NOT NULL DEFAULT 0,
+                $COL_ACC_SORT INTEGER NOT NULL DEFAULT 0
             );
             """.trimIndent()
         )
@@ -264,12 +265,40 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         seedDefaultSubcategoriesIfMissing(db)
     }
 
+    private fun migrateAccountsTableToV8(db: SQLiteDatabase) {
+        val existingColumns = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info($TABLE_ACCOUNTS)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) {
+                    existingColumns.add(cursor.getString(nameIdx))
+                }
+            }
+        }
+        if (COL_ACC_SORT !in existingColumns) {
+            db.execSQL("ALTER TABLE $TABLE_ACCOUNTS ADD COLUMN $COL_ACC_SORT INTEGER NOT NULL DEFAULT 0")
+            val accountIds = mutableListOf<Long>()
+            db.rawQuery("SELECT $COL_ACC_ID FROM $TABLE_ACCOUNTS ORDER BY $COL_ACC_ID ASC", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    accountIds.add(cursor.getLong(0))
+                }
+            }
+            accountIds.forEachIndexed { index, accountId ->
+                val cv = ContentValues().apply { put(COL_ACC_SORT, index) }
+                db.update(TABLE_ACCOUNTS, cv, "$COL_ACC_ID = ?", arrayOf(accountId.toString()))
+            }
+        }
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 6) {
             migrateRecurringTableToV6(db)
         }
         if (oldVersion < 7) {
             migrateCategoriesTableToV7(db)
+        }
+        if (oldVersion < 8) {
+            migrateAccountsTableToV8(db)
         }
     }
 
@@ -281,7 +310,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             Triple("招商银行储蓄卡", AccountType.BANK_CARD, "#E11D48"),
             Triple("工行信用卡", AccountType.CREDIT_CARD, "#F59E0B")
         )
-        for ((name, type, color) in initialAccounts) {
+        initialAccounts.forEachIndexed { index, (name, type, color) ->
             val cv = ContentValues().apply {
                 put(COL_ACC_NAME, name)
                 put(COL_ACC_TYPE, type.name)
@@ -295,6 +324,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     AccountType.INVESTMENT -> "trending_up"
                 })
                 put(COL_ACC_EXCLUDED, 0)
+                put(COL_ACC_SORT, index)
             }
             db.insert(TABLE_ACCOUNTS, null, cv)
         }
@@ -544,7 +574,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     private fun queryAccounts(): List<AccountItem> {
         val list = mutableListOf<AccountItem>()
         val db = readableDatabase
-        db.rawQuery("SELECT * FROM $TABLE_ACCOUNTS ORDER BY $COL_ACC_ID ASC", null).use { cursor ->
+        db.rawQuery("SELECT * FROM $TABLE_ACCOUNTS ORDER BY $COL_ACC_SORT ASC, $COL_ACC_ID ASC", null).use { cursor ->
             while (cursor.moveToNext()) {
                 list.add(cursorToAccount(cursor))
             }
@@ -957,31 +987,157 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     // --- Accounts & Categories CRUD ---
 
-    fun insertAccount(name: String, type: AccountType, initialBalanceCents: Long, colorHex: String, iconName: String): Long {
+    fun insertAccount(
+        name: String,
+        type: AccountType,
+        initialBalanceCents: Long,
+        colorHex: String,
+        iconName: String,
+        isExcluded: Boolean = false
+    ): Long {
         val db = writableDatabase
+        var nextSortOrder = 0
+        db.rawQuery("SELECT COALESCE(MAX($COL_ACC_SORT), -1) + 1 FROM $TABLE_ACCOUNTS", null).use { cursor ->
+            if (cursor.moveToFirst()) {
+                nextSortOrder = cursor.getInt(0)
+            }
+        }
         val cv = ContentValues().apply {
             put(COL_ACC_NAME, name)
             put(COL_ACC_TYPE, type.name)
             put(COL_ACC_BALANCE, initialBalanceCents)
             put(COL_ACC_COLOR, colorHex)
             put(COL_ACC_ICON, iconName)
-            put(COL_ACC_EXCLUDED, 0)
+            put(COL_ACC_EXCLUDED, if (isExcluded) 1 else 0)
+            put(COL_ACC_SORT, nextSortOrder)
         }
         val id = db.insert(TABLE_ACCOUNTS, null, cv)
         refreshAll()
         return id
     }
 
-    fun updateAccount(id: Long, name: String, type: AccountType, colorHex: String, isExcluded: Boolean) {
+    fun updateAccount(
+        id: Long,
+        name: String,
+        type: AccountType,
+        balanceCents: Long,
+        colorHex: String,
+        iconName: String,
+        isExcluded: Boolean
+    ) {
         val db = writableDatabase
         val cv = ContentValues().apply {
             put(COL_ACC_NAME, name)
             put(COL_ACC_TYPE, type.name)
+            put(COL_ACC_BALANCE, balanceCents)
             put(COL_ACC_COLOR, colorHex)
+            put(COL_ACC_ICON, iconName)
             put(COL_ACC_EXCLUDED, if (isExcluded) 1 else 0)
         }
         db.update(TABLE_ACCOUNTS, cv, "$COL_ACC_ID = ?", arrayOf(id.toString()))
         refreshAll()
+    }
+
+    fun updateAccountSortOrders(orderedAccountIds: List<Long>) {
+        if (orderedAccountIds.isEmpty()) return
+        val db = writableDatabase
+        var committed = false
+        db.beginTransaction()
+        try {
+            orderedAccountIds.forEachIndexed { index, accountId ->
+                val cv = ContentValues().apply { put(COL_ACC_SORT, index) }
+                db.update(TABLE_ACCOUNTS, cv, "$COL_ACC_ID = ?", arrayOf(accountId.toString()))
+            }
+            db.setTransactionSuccessful()
+            committed = true
+        } finally {
+            db.endTransaction()
+        }
+        if (committed) {
+            refreshAll()
+        }
+    }
+
+    /**
+     * Deletes an account safely while preserving historical transactions and keeping
+     * at least one account in the database.
+     */
+    fun deleteAccount(accountId: Long): Boolean {
+        val db = writableDatabase
+        var committed = false
+        var deleted = false
+        db.beginTransaction()
+        try {
+            var totalCount = 0
+            db.rawQuery("SELECT COUNT(*) FROM $TABLE_ACCOUNTS", null).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    totalCount = cursor.getInt(0)
+                }
+            }
+            if (totalCount <= 1) return false
+
+            var fallbackId: Long? = null
+            db.rawQuery(
+                "SELECT $COL_ACC_ID FROM $TABLE_ACCOUNTS WHERE $COL_ACC_ID != ? ORDER BY $COL_ACC_SORT ASC, $COL_ACC_ID ASC LIMIT 1",
+                arrayOf(accountId.toString())
+            ).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    fallbackId = cursor.getLong(0)
+                }
+            }
+            val resolvedFallbackId = fallbackId ?: return false
+
+            // Clear linked account references on debts & repayment history without losing records
+            db.execSQL(
+                "UPDATE $TABLE_DEBTS SET $COL_DEBT_LINKED_ACC_ID = NULL WHERE $COL_DEBT_LINKED_ACC_ID = ?",
+                arrayOf(accountId)
+            )
+            db.execSQL(
+                "UPDATE $TABLE_DEBT_REPAYMENTS SET $COL_REPAY_SRC_ACC_ID = NULL WHERE $COL_REPAY_SRC_ACC_ID = ?",
+                arrayOf(accountId)
+            )
+
+            // Reassign recurring rules referencing this account to fallback and disable invalid self-transfers
+            db.execSQL(
+                "UPDATE $TABLE_RECURRING SET $COL_REC_SRC_ACC_ID = ? WHERE $COL_REC_SRC_ACC_ID = ?",
+                arrayOf(resolvedFallbackId, accountId)
+            )
+            db.execSQL(
+                "UPDATE $TABLE_RECURRING SET $COL_REC_TGT_ACC_ID = ? WHERE $COL_REC_TGT_ACC_ID = ?",
+                arrayOf(resolvedFallbackId, accountId)
+            )
+            db.execSQL(
+                "UPDATE $TABLE_RECURRING SET $COL_REC_ENABLED = 0 WHERE $COL_REC_TYPE = ? AND $COL_REC_SRC_ACC_ID = $COL_REC_TGT_ACC_ID",
+                arrayOf(TransactionType.TRANSFER.name)
+            )
+
+            val rows = db.delete(TABLE_ACCOUNTS, "$COL_ACC_ID = ?", arrayOf(accountId.toString()))
+            if (rows > 0) {
+                val remainingIds = mutableListOf<Long>()
+                db.rawQuery(
+                    "SELECT $COL_ACC_ID FROM $TABLE_ACCOUNTS ORDER BY $COL_ACC_SORT ASC, $COL_ACC_ID ASC",
+                    null
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        remainingIds.add(cursor.getLong(0))
+                    }
+                }
+                remainingIds.forEachIndexed { index, remainingId ->
+                    val cv = ContentValues().apply { put(COL_ACC_SORT, index) }
+                    db.update(TABLE_ACCOUNTS, cv, "$COL_ACC_ID = ?", arrayOf(remainingId.toString()))
+                }
+            }
+
+            db.setTransactionSuccessful()
+            committed = true
+            deleted = rows > 0
+        } finally {
+            db.endTransaction()
+        }
+        if (committed) {
+            refreshAll()
+        }
+        return deleted
     }
 
     fun insertCategory(
@@ -1243,6 +1399,10 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     // --- Cursors ---
 
     private fun cursorToAccount(cursor: Cursor): AccountItem {
+        val sortIdx = cursor.getColumnIndex(COL_ACC_SORT)
+        val sortOrder = if (sortIdx >= 0 && !cursor.isNull(sortIdx)) {
+            cursor.getInt(sortIdx)
+        } else 0
         return AccountItem(
             id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_ACC_ID)),
             name = cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_NAME)),
@@ -1250,7 +1410,8 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             balanceCents = cursor.getLong(cursor.getColumnIndexOrThrow(COL_ACC_BALANCE)),
             colorHex = cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_COLOR)),
             iconName = cursor.getString(cursor.getColumnIndexOrThrow(COL_ACC_ICON)),
-            isExcludedFromTotal = cursor.getInt(cursor.getColumnIndexOrThrow(COL_ACC_EXCLUDED)) == 1
+            isExcludedFromTotal = cursor.getInt(cursor.getColumnIndexOrThrow(COL_ACC_EXCLUDED)) == 1,
+            sortOrder = sortOrder
         )
     }
 
@@ -1415,6 +1576,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     put("colorHex", acc.colorHex)
                     put("iconName", acc.iconName)
                     put("isExcluded", acc.isExcludedFromTotal)
+                    put("sortOrder", acc.sortOrder)
                 }
                 accountsArr.put(obj)
             }
@@ -1621,7 +1783,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "lumina_ledger.db"
-        const val DB_VERSION = 7
+        const val DB_VERSION = 8
 
         // Accounts
         const val TABLE_ACCOUNTS = "accounts"
@@ -1632,6 +1794,7 @@ class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         const val COL_ACC_COLOR = "color_hex"
         const val COL_ACC_ICON = "icon_name"
         const val COL_ACC_EXCLUDED = "is_excluded"
+        const val COL_ACC_SORT = "sort_order"
 
         // Categories
         const val TABLE_CATEGORIES = "categories"
